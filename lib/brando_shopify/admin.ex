@@ -36,7 +36,9 @@ defmodule BrandoShopify.Admin do
   @spec product_ids_updated_since(DateTime.t() | String.t(), keyword()) ::
           {:ok, [map()]} | {:error, Error.t()}
   def product_ids_updated_since(since, opts \\ []) do
-    query = "updated_at:>=#{iso8601(since)}"
+    # Quoted: unquoted, Shopify's search reads the value as a date only and
+    # returns everything changed since that midnight UTC.
+    query = ~s(updated_at:>="#{iso8601(since)}")
     collect_updated(nil, query, [], opts)
   end
 
