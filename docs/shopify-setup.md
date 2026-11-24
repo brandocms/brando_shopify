@@ -167,7 +167,15 @@ offline token; only a scope change needs the store to approve again.
 itself (legacy install flow, see above). Without it the generator leaves the
 legacy flow off and writes no redirect URLs. `--webhooks-url` declares the
 package's topics as app-specific subscriptions; delete shop-specific ones to the
-same URL first, or each event arrives twice. `--config staging` writes
+same URL first, or each event arrives twice.
+
+**The two do not combine.** Shopify refuses app-specific webhooks on the legacy
+install flow (`deploy` fails: "To use app-specific webhooks, you need to remove
+use_legacy_install_flow"). So a host that gets its offline token through the
+authorization code grant, which is every store outside your own organization,
+keeps shop-specific subscriptions from section 7. Those belong to the
+installation: an uninstall deletes them, and moving a site to a new host means
+`webhookSubscriptionUpdate` on each. `--config staging` writes
 `shopify.app.staging.toml` for a separate staging app.
 
 The CLI also writes a `.shopify/` folder next to the file. It ignores itself.

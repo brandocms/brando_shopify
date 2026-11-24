@@ -113,6 +113,18 @@ defmodule Mix.Tasks.BrandoShopify.Gen.AppConfigTest do
       generate(@base ++ ["--oauth-host", "http://demo.no"])
     end
 
+    assert_raise Mix.Error, ~r/legacy install flow/, fn ->
+      generate(
+        @base ++
+          [
+            "--oauth-host",
+            "https://demo.no",
+            "--webhooks-url",
+            "https://demo.no/shopify/webhooks"
+          ]
+      )
+    end
+
     assert_raise Mix.Error, ~r/origin/, fn ->
       generate(@base ++ ["--oauth-host", "https://demo.no/admin"])
     end

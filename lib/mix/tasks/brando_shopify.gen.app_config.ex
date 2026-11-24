@@ -32,7 +32,10 @@ defmodule Mix.Tasks.BrandoShopify.Gen.AppConfig do
       first `--oauth-host`.
     * `--webhooks-url` — declares the package's topics as app-specific
       subscriptions to this URL. Delete any shop-specific subscriptions to the
-      same URL first, or every event arrives twice.
+      same URL first, or every event arrives twice. Cannot be combined with
+      `--oauth-host`: Shopify refuses app-specific webhooks on the legacy
+      install flow, so an OAuth host keeps its shop-specific subscriptions
+      (`BrandoShopify.Admin.subscribe_webhook/3`).
     * `--config` — writes `shopify.app.<config>.toml` instead, for one app per
       environment; switch with `shopify app config use <config>`.
     * `--force` — overwrite an existing file.
@@ -75,6 +78,17 @@ defmodule Mix.Tasks.BrandoShopify.Gen.AppConfig do
 
     app_url = opts[:app_url] || List.first(hosts) || "https://example.com"
     webhooks_url = opts[:webhooks_url] && https!(opts[:webhooks_url], "--webhooks-url")
+
+    # `shopify app deploy` rejects this pairing, but only after the version is
+    # assembled; failing here says why before anything reaches Shopify.
+    if webhooks_url && hosts != [] do
+      Mix.raise("""
+      --webhooks-url cannot be combined with --oauth-host: Shopify only allows
+      app-specific webhooks with managed installation, and --oauth-host needs the
+      legacy install flow. Keep shop-specific subscriptions instead
+      (BrandoShopify.Admin.subscribe_webhook/3).
+      """)
+    end
 
     toml =
       render(
