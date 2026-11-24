@@ -124,7 +124,8 @@ defmodule BrandoShopify.Catalog.Present do
         available: variant.available_for_sale == true,
         quantity: variant.inventory_quantity,
         price: variant.price && Decimal.to_string(variant.price, :normal),
-        compare_at: variant.compare_at_price && Decimal.to_string(variant.compare_at_price, :normal),
+        compare_at:
+          variant.compare_at_price && Decimal.to_string(variant.compare_at_price, :normal),
         currency: currency,
         options: Map.new(List.wrap(variant.selected_options), &{&1["name"], &1["value"]})
       }

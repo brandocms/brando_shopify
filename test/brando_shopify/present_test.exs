@@ -12,7 +12,8 @@ defmodule BrandoShopify.Catalog.PresentTest do
       |> Enum.map(fn {name, value} -> %{"name" => name, "value" => value} end)
 
     %Variant{
-      shopify_id: opts[:id] || "gid://shopify/ProductVariant/#{System.unique_integer([:positive])}",
+      shopify_id:
+        opts[:id] || "gid://shopify/ProductVariant/#{System.unique_integer([:positive])}",
       title: opts[:title],
       sku: opts[:sku],
       price: opts[:price] && Decimal.new(opts[:price]),
@@ -164,8 +165,12 @@ defmodule BrandoShopify.Catalog.PresentTest do
   describe "variant_matrix/1" do
     test "flattens what the client needs to resolve a combination" do
       variants = [
-        variant(id: "gid://v/1", sku: "tee-s", price: "449.00",
-                options: [{"Størrelse", "S"}, {"Farge", "Sort"}])
+        variant(
+          id: "gid://v/1",
+          sku: "tee-s",
+          price: "449.00",
+          options: [{"Størrelse", "S"}, {"Farge", "Sort"}]
+        )
       ]
 
       assert [row] = Present.variant_matrix(product(variants: variants))
@@ -214,7 +219,8 @@ defmodule BrandoShopify.Catalog.PresentTest do
     test "reads the image nested under preview" do
       media = %{"preview" => %{"image" => %{"url" => "https://cdn/x.jpg", "altText" => "Tee"}}}
 
-      assert %{url: "https://cdn/x.jpg", alt: "Tee"} = Present.featured_image(product(media: media))
+      assert %{url: "https://cdn/x.jpg", alt: "Tee"} =
+               Present.featured_image(product(media: media))
     end
 
     test "reads a direct image too, since media types nest differently" do

@@ -88,7 +88,8 @@ defmodule Mix.Tasks.BrandoShopify.Gen.ShopTest do
     test "no partner collections is an empty list, not a crash" do
       generate([])
 
-      assert read("lib/demo_shop/shop.ex") =~ "BrandoShopify.Settings.partner_collections(:default, [])"
+      assert read("lib/demo_shop/shop.ex") =~
+               "BrandoShopify.Settings.partner_collections(:default, [])"
     end
 
     test "honours a custom context name" do
