@@ -142,6 +142,36 @@ Merchants are prompted "when they open your app" — which never happens for an
 app with no UI. Re-run **Install app** instead; that re-prompts with the new
 scope set.
 
+### Keep the version in `shopify.app.toml`
+
+Once the app exists, manage its versions from the project instead of the form.
+The name, scopes, redirect URLs, legacy-install switch and (optionally) webhooks
+then live in git, and a rename or a new host is one deploy.
+
+```bash
+mix brando_shopify.gen.app_config --client-id <id> --name "Nettsiden example.no" \
+  --oauth-host https://staging.example.no --oauth-host https://example.no
+
+shopify app deploy --no-release --version <name>   # creates the version
+shopify app release --version=<name> --allow-updates
+```
+
+`deploy` treats the file as the whole truth: whatever it leaves out is removed
+from the app. For an app that is already live, run
+`shopify app config link --client-id <id>` first. It writes the file from the
+active version and changes nothing in Shopify. Compare that with the generated
+one, then deploy. Renaming this way keeps the Client ID, the installation and its
+offline token; only a scope change needs the store to approve again.
+
+`--oauth-host` is only for a host that implements the authorization code grant
+itself (legacy install flow, see above). Without it the generator leaves the
+legacy flow off and writes no redirect URLs. `--webhooks-url` declares the
+package's topics as app-specific subscriptions; delete shop-specific ones to the
+same URL first, or each event arrives twice. `--config staging` writes
+`shopify.app.staging.toml` for a separate staging app.
+
+The CLI also writes a `.shopify/` folder next to the file. It ignores itself.
+
 ## 2. Admin API scopes
 
 All three are required for a full sync; none is optional.

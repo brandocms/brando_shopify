@@ -19,9 +19,36 @@ defmodule BrandoShopify do
 
   @api_version "2026-07"
 
+  # `read_locations` is the one that gets missed: `Location` is reachable with
+  # `read_inventory`, but its `name` is not, and a store without it imports
+  # products and then fails on the second bulk phase.
+  @admin_scopes ~w(read_products read_inventory read_locations)
+
+  @webhook_topics ~w(
+    products/create products/update products/delete
+    collections/create collections/update collections/delete
+    bulk_operations/finish
+    inventory_levels/update inventory_levels/connect inventory_levels/disconnect
+    inventory_items/update inventory_items/delete
+  )
+
   @doc "The Shopify API version this release targets."
   @spec api_version() :: String.t()
   def api_version, do: @api_version
+
+  @doc """
+  The Admin API scopes a full sync needs. All are required; none is optional.
+
+  `mix brando_shopify.gen.app_config` writes these into `shopify.app.toml`.
+  """
+  @spec admin_scopes() :: [String.t()]
+  def admin_scopes, do: @admin_scopes
+
+  @doc """
+  The webhook topics `BrandoShopify.Webhook.DefaultHandler` acts on.
+  """
+  @spec webhook_topics() :: [String.t()]
+  def webhook_topics, do: @webhook_topics
 
   @doc "Loads and validates a named store from application configuration."
   @spec config(atom() | String.t()) :: {:ok, Config.t()} | {:error, term()}
