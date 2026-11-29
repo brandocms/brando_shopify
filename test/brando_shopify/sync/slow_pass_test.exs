@@ -1,6 +1,7 @@
 defmodule BrandoShopify.Sync.SlowPassTest do
-  use BrandoShopify.DataCase, async: true
+  use BrandoShopify.DataCase, async: false
 
+  alias BrandoShopify.Catalog
   alias BrandoShopify.Catalog.Product
   alias BrandoShopify.Error
   alias BrandoShopify.Sync
@@ -24,15 +25,18 @@ defmodule BrandoShopify.Sync.SlowPassTest do
       age_catalog!()
       ShopifyStub.serve_listings([product_gid(1)], [collection_gid(10)])
 
+      # Product 1 is what the sweep left, and the sales channel's first answer
+      # about it is a change.
       assert Sync.slow_pass(config: config) ==
-               {:ok, %{deleted: %{products: 1, collections: 1}}}
+               {:ok, %{deleted: %{products: 1, collections: 1}, publication: %{changed: 1}}}
 
       assert live_ids(Product) == [product_gid(1)]
+      assert %Product{on_storefront: true} = TestRepo.get_by!(Product, shopify_id: product_gid(1))
 
       # A :reconcile run in its own phase, so that a host's generated admin
       # screen, which matches on kind, has a clause for it.
       assert [%Run{kind: :reconcile, phase: :slow_pass, status: :completed} = run] = runs()
-      assert run.object_count == 2
+      assert run.object_count == 3
       assert run.store == "default"
       assert %DateTime{} = run.started_at
       assert %DateTime{} = run.completed_at
@@ -46,9 +50,58 @@ defmodule BrandoShopify.Sync.SlowPassTest do
 
       assert {:error, %Error{kind: :refused}} = Sync.slow_pass(config: config)
 
-      assert [%Run{phase: :slow_pass, status: :failed, object_count: 0} = run] = runs()
+      # The other check ran all the same, and its one change is counted.
+      assert [%Run{phase: :slow_pass, status: :failed, object_count: 1} = run] = runs()
       assert %{"check" => "deleted", "kind" => "refused", "message" => _} = stored(run).error
       assert %DateTime{} = run.completed_at
+      assert %Product{on_storefront: true} = TestRepo.get_by!(Product, shopify_id: product_gid(1))
+    end
+
+    test "hides a product the sales channel stopped publishing", %{config: config} do
+      sync_product!(config, 1)
+      sync_product!(config, 2)
+      age_catalog!()
+      listed = [product_gid(1), product_gid(2)]
+
+      ShopifyStub.serve_listings(listed, [], fn
+        "StorefrontProductPublication", variables ->
+          ShopifyStub.publication(variables, [product_gid(1)])
+
+        _operation, _variables ->
+          nil
+      end)
+
+      assert Sync.slow_pass(config: config) ==
+               {:ok, %{deleted: %{products: 0, collections: 0}, publication: %{changed: 2}}}
+
+      # Still in the catalog, and no longer in what the shop lists.
+      assert live_ids(Product) == listed
+
+      assert %Product{on_storefront: false} =
+               TestRepo.get_by!(Product, shopify_id: product_gid(2))
+
+      assert [%Product{shopify_id: shown}] = TestRepo.all(Catalog.hide_unpublished(Product))
+      assert shown == product_gid(1)
+    end
+
+    test "a sales channel that does not answer fails the pass, after the sweep",
+         %{config: config} do
+      sync_product!(config, 1)
+      sync_product!(config, 2)
+      age_catalog!()
+
+      ShopifyStub.serve_listings([product_gid(1)], [], fn
+        "StorefrontProductPublication", _variables -> Req.Response.new(status: 503, body: "")
+        _operation, _variables -> nil
+      end)
+
+      assert {:error, %Error{kind: :http, status: 503}} = Sync.slow_pass(config: config)
+
+      assert live_ids(Product) == [product_gid(1)]
+      assert %Product{on_storefront: nil} = TestRepo.get_by!(Product, shopify_id: product_gid(1))
+      assert [%Run{phase: :slow_pass, status: :failed, object_count: 1} = run] = runs()
+      assert %{"check" => "publication", "kind" => "http"} = stored(run).error
+      assert Sync.slow_pass_due?(config: config)
     end
 
     defp stored(run), do: TestRepo.get!(Run, run.id)

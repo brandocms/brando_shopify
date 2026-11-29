@@ -1,5 +1,5 @@
 defmodule BrandoShopify.Sync.SweepTest do
-  use BrandoShopify.DataCase, async: true
+  use BrandoShopify.DataCase, async: false
 
   alias BrandoShopify.Catalog.Collection
   alias BrandoShopify.Catalog.CollectionProduct

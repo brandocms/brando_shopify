@@ -8,7 +8,13 @@ defmodule BrandoShopify.Workers.ReconcileTest do
   alias BrandoShopify.Sync.Run
   alias BrandoShopify.Workers.Reconcile
 
-  @listings ["BrandoShopifyProductIds", "BrandoShopifyCollectionIds"]
+  # What a slow pass asks Shopify: the two ID listings, then which of the
+  # products that are left the storefront's sales channel publishes.
+  @slow_pass [
+    "BrandoShopifyProductIds",
+    "BrandoShopifyCollectionIds",
+    "StorefrontProductPublication"
+  ]
 
   setup do
     stores = Application.get_env(:brando_shopify, :stores)
@@ -64,7 +70,7 @@ defmodule BrandoShopify.Workers.ReconcileTest do
 
     assert perform() == {:ok, 0}
 
-    assert ShopifyStub.operations() == ["BrandoShopifyProductsUpdated" | @listings]
+    assert ShopifyStub.operations() == ["BrandoShopifyProductsUpdated" | @slow_pass]
     assert live_ids(Product) == [product_gid(1)]
     assert [:products, :slow_pass] = Run |> TestRepo.all() |> Enum.map(& &1.phase) |> Enum.sort()
   end
@@ -93,7 +99,7 @@ defmodule BrandoShopify.Workers.ReconcileTest do
     TestRepo.update_all(Run, set: [started_at: DateTime.add(DateTime.utc_now(), -86_401)])
 
     assert perform() == {:ok, 0}
-    assert ShopifyStub.operations() == ["BrandoShopifyProductsUpdated" | @listings]
+    assert ShopifyStub.operations() == ["BrandoShopifyProductsUpdated" | @slow_pass]
   end
 
   test "a run that asks for a slow pass gets one, whenever the last was", %{config: config} do
@@ -105,7 +111,7 @@ defmodule BrandoShopify.Workers.ReconcileTest do
     age_catalog!()
 
     assert perform(%{"slow_pass" => true}) == {:ok, 0}
-    assert ShopifyStub.operations() == ["BrandoShopifyProductsUpdated" | @listings]
+    assert ShopifyStub.operations() == ["BrandoShopifyProductsUpdated" | @slow_pass]
     assert live_ids(Product) == [product_gid(1)]
   end
 

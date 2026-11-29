@@ -10,6 +10,13 @@ defmodule BrandoShopify.Sync.SlowPass do
   schedules reconciliation gets it without a crontab entry of its own, and
   whenever a job asks for one with `slow_pass: true`.
 
+  ## The checks
+
+    * `:deleted` tombstones the products and collections that are no longer in
+      Shopify (`BrandoShopify.Sync.Sweep`).
+    * `:publication` asks the Storefront API which products its sales channel
+      publishes (`BrandoShopify.Sync.refresh_storefront_publication/1`).
+
   ## Adding a check
 
   Add it to `checks/0`. A check takes the store's `BrandoShopify.Config` and
@@ -27,6 +34,7 @@ defmodule BrandoShopify.Sync.SlowPass do
 
   alias BrandoShopify.Config
   alias BrandoShopify.Error
+  alias BrandoShopify.Sync
   alias BrandoShopify.Sync.Run
   alias BrandoShopify.Sync.Sweep
 
@@ -37,8 +45,18 @@ defmodule BrandoShopify.Sync.SlowPass do
   @spec checks() :: [{atom(), check()}]
   def checks do
     [
-      deleted: &Sweep.run/1
+      deleted: &Sweep.run/1,
+      publication: &publication/1
     ]
+  end
+
+  # Publishing a product to the storefront's sales channel, or taking it off,
+  # does not reliably fire `products/update`, so nothing but asking again finds
+  # it. Runs after the sweep, which leaves it fewer products to ask about.
+  defp publication(config) do
+    with {:ok, summary} <- Sync.refresh_storefront_publication(config: config) do
+      {:ok, Map.take(summary, [:changed])}
+    end
   end
 
   @doc """

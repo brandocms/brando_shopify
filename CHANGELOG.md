@@ -21,11 +21,12 @@
   - The flag is written by `Sync.sync_product/2`, by a full import before it
     completes, and by the new `Sync.refresh_storefront_publication/1`, which
     checks a whole store in batches of 250 and returns
-    `{:ok, %{checked:, published:, unpublished:, changed:}}`. Nothing schedules
-    it; publishing and unpublishing do not reliably fire `products/update`, so
-    it needs a periodic run. Only a `null` the Storefront API answered for a
-    product marks it as not published. An error, or a response carrying
-    `errors`, leaves the flag as it was.
+    `{:ok, %{checked:, published:, unpublished:, changed:}}`. Publishing and
+    unpublishing do not reliably fire `products/update`, so the reconcile job's
+    daily slow pass (below) runs it as its second check; a host that schedules
+    `BrandoShopify.Workers.Reconcile` has nothing more to schedule. Only a
+    `null` the Storefront API answered for a product marks it as not published.
+    An error, or a response carrying `errors`, leaves the flag as it was.
   - Adding a variant Shopify refuses (`INVALID` on `cartCreate` or
     `cartLinesAdd`) now gives the buyer "This product is not available."
     (`Cart.Labels.add_unavailable/0`, the `addUnavailable` label, translated to
@@ -56,9 +57,12 @@
      `ProductListLive`, and add the `public_path(%Product{on_storefront:
      false})` clause to `Catalogue`. The generated admin queries the table
      directly and keeps listing every product either way.
-  4. Run `BrandoShopify.Sync.refresh_storefront_publication(store: :default)`
-     once after deploying, and then periodically. Until a product has been
-     checked it is shown as before.
+  4. Nothing to do where `BrandoShopify.Workers.Reconcile` is scheduled: its
+     first run after the deploy makes a slow pass, which checks every product,
+     and a pass follows about daily. Elsewhere, run
+     `BrandoShopify.Sync.refresh_storefront_publication(store: :default)` after
+     deploying and then periodically. Until a product has been checked it is
+     shown as before.
   5. Pass `include_unpublished: true` wherever your own code calls the `Catalog`
      reads above and should still find a product that is not on the channel:
      an admin or editor screen, or a site that lists products without selling
@@ -83,7 +87,8 @@
   (`BrandoShopify.Sync.sweep_deleted(store: ..., allow_empty: true)` overrides
   that). It is recorded in `shopify_sync_runs` as a `:reconcile` run in the new
   `:slow_pass` phase, so no migration is needed. `BrandoShopify.Sync.SlowPass`
-  is where further whole-catalog checks go.
+  is where further whole-catalog checks go; the Storefront publication check
+  above is its second.
 - A full import also tombstones collections deleted in Shopify, by the same ID
   listing, and fails rather than tombstoning the whole catalog when Shopify's
   product export comes back empty.

@@ -231,6 +231,8 @@ and collection in the store and tombstones the local rows that are no longer
 there. A product deleted in Shopify is in no list of changes, so this is the
 only thing that removes it when the `products/delete` webhook was lost, or went
 to another machine, as it does for a development copy of a production store.
+The pass then asks the Storefront API which of the remaining products its sales
+channel publishes (see [Products the shop cannot sell](#products-the-shop-cannot-sell)).
 
 The pass is cautious, because a wrong one empties a shop. A listing that fails
 or is cut short part-way removes nothing. A product synced while the pass was
@@ -392,8 +394,8 @@ from(p in BrandoShopify.Catalog.Product, where: p.status == :active)
 ```
 
 The flag is written when a product syncs and when a full import completes.
-Publishing or unpublishing does not reliably fire a product webhook, so run
-the store-wide check periodically as well:
+Publishing or unpublishing does not reliably fire a product webhook, so the
+reconcile job's daily slow pass also checks the whole store. To check it now:
 
 ```elixir
 BrandoShopify.Sync.refresh_storefront_publication(store: :default)

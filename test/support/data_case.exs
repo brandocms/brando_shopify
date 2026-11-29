@@ -4,6 +4,11 @@ defmodule BrandoShopify.DataCase do
   configured to use it and `BrandoShopify.ShopifyStub`, and catalog fixtures.
 
   Tagged `:database`; see `BrandoShopify.TestDatabase` for when those run.
+
+  Use it with `async: false`. Every test writes the same store's products 1, 2
+  and so on, each in its own sandbox transaction, so two tests running at once
+  wait on each other's unique keys, and when they take them in different orders
+  PostgreSQL ends the deadlock by failing one.
   """
 
   use ExUnit.CaseTemplate

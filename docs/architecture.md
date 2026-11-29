@@ -110,11 +110,13 @@ There are four complementary paths:
    re-fetches each complete product. This repairs delayed, missed, duplicated,
    or out-of-order delivery.
 4. The slow pass, made by the reconciliation job about once a day, checks the
-   catalog as a whole for what a list of changes cannot show. Today that is one
-   check: the ID of every product and collection in the store is listed, and
-   local rows whose ID is gone are tombstoned. A deleted product is in no list
-   of changes, so without this a lost `products/delete` webhook leaves it in
-   the catalog for good.
+   catalog as a whole for what a list of changes cannot show. It makes two
+   checks. First the ID of every product and collection in the store is listed,
+   and local rows whose ID is gone are tombstoned. A deleted product is in no
+   list of changes, so without this a lost `products/delete` webhook leaves it
+   in the catalog for good. Then the Storefront API is asked which of the
+   remaining products its sales channel publishes, because publishing or
+   unpublishing a product does not reliably fire `products/update`.
 
 The slow pass is `BrandoShopify.Sync.SlowPass`, and `checks/0` there is where
 another whole-catalog check goes. When the last pass ran is read from
@@ -157,9 +159,9 @@ Storefront publication is recorded in three places:
   the product has answered the question already, so only a product no context
   returned costs a request of its own: an ID-only `nodes(ids:)` lookup.
 - A full import, for the whole store, before the run is marked complete.
-- `Sync.refresh_storefront_publication/1`, for the whole store on demand, in
-  batches of at most 250 IDs. Publishing or unpublishing a product does not
-  reliably fire `products/update`, so this is the one to run periodically. When
+- `Sync.refresh_storefront_publication/1`, for the whole store, in batches of
+  at most 250 IDs. Publishing or unpublishing a product does not reliably fire
+  `products/update`, so the slow pass runs this about once a day. When
   it finds a hidden product published again and the store has catalog contexts,
   it queues that product's sync, since nothing else would refresh its context
   rows.

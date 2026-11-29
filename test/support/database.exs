@@ -26,7 +26,12 @@ defmodule BrandoShopify.TestDatabase do
 
   @env "BRANDO_SHOPIFY_TEST_DATABASE_URL"
   @default_url "postgres://postgres:postgres@localhost/brando_shopify_test"
-  @migrations ~w(migration.exs policies_migration.exs settings_migration.exs)
+  @migrations ~w(
+    migration.exs
+    policies_migration.exs
+    settings_migration.exs
+    publication_migration.exs
+  )
 
   @doc "Creates, migrates and connects to the database, or says why it could not."
   def start do

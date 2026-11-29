@@ -16,9 +16,9 @@ defmodule BrandoShopify.Sync do
 
     * `sync_product/2` records it for the one product;
     * a full import records it for the whole store before the run completes;
-    * `refresh_storefront_publication/1` records it for the whole store on
-      demand. Publishing or unpublishing a product does not reliably fire
-      `products/update`, so this is the one to run periodically.
+    * `refresh_storefront_publication/1` records it for the whole store.
+      Publishing or unpublishing a product does not reliably fire
+      `products/update`, so the slow pass runs this about once a day.
 
   "Published" means the Storefront API returns the product in its default
   context or in any configured catalog context. Only a `null` it answered for
@@ -305,7 +305,8 @@ defmodule BrandoShopify.Sync do
   product sync queued when the store has catalog contexts, because nothing else
   would refresh the context rows it lost or left stale while it was hidden.
 
-  Nothing schedules this function. Run it periodically.
+  The slow pass runs this about once a day (`BrandoShopify.Sync.SlowPass`), and
+  a full import runs it before it completes.
 
   ## Options
 
@@ -511,7 +512,8 @@ defmodule BrandoShopify.Sync do
   Runs the store's slow checks now, whenever the last pass was, and records it.
 
   Returns what each check changed, `{:ok, %{deleted: %{products: 2, collections:
-  0}}}`, or the first error. See `BrandoShopify.Sync.SlowPass`.
+  0}, publication: %{changed: 1}}}`, or the first error. See
+  `BrandoShopify.Sync.SlowPass`.
   """
   def slow_pass(opts \\ []) do
     SlowPass.run(opts[:config] || Config.fetch!(opts[:store] || :default))

@@ -42,20 +42,38 @@ defmodule BrandoShopify.ShopifyStub do
   end
 
   @doc """
-  Serves the two ID listings, each on one page, and nothing else. `extra` is
-  asked first and may answer for an operation or return nil to pass.
+  The body of a Storefront publication lookup: a node for each ID asked about
+  that is in `published`, and null for the rest. By default the storefront's
+  sales channel publishes everything.
+  """
+  def publication(%{"ids" => ids}, published \\ :all) do
+    nodes =
+      Enum.map(ids, fn id ->
+        if published == :all or id in published, do: %{"id" => id}
+      end)
+
+    %{"data" => %{"nodes" => nodes}}
+  end
+
+  @doc """
+  Serves the two ID listings, each on one page, a sales channel that publishes
+  every product, and nothing else. `extra` is asked first and may answer for an
+  operation or return nil to pass.
   """
   def serve_listings(product_ids, collection_ids, extra \\ fn _operation, _variables -> nil end) do
     serve(fn operation, variables ->
-      extra.(operation, variables) || listing(operation, product_ids, collection_ids)
+      extra.(operation, variables) || listing(operation, variables, product_ids, collection_ids)
     end)
   end
 
-  defp listing("BrandoShopifyProductIds", product_ids, _collection_ids),
+  defp listing("BrandoShopifyProductIds", _variables, product_ids, _collection_ids),
     do: id_page("products", product_ids)
 
-  defp listing("BrandoShopifyCollectionIds", _product_ids, collection_ids),
+  defp listing("BrandoShopifyCollectionIds", _variables, _product_ids, collection_ids),
     do: id_page("collections", collection_ids)
+
+  defp listing("StorefrontProductPublication", variables, _product_ids, _collection_ids),
+    do: publication(variables)
 
   @doc "The request operations the test has made so far, oldest first."
   def operations(acc \\ []) do

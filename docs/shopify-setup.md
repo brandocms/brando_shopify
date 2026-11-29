@@ -569,7 +569,10 @@ in no list of changes, and only the `products/delete` webhook says it is gone.
 So about once a day the same job also makes a slow pass. It pages through the ID
 of every product and every collection in the store (250 a request, IDs only)
 and tombstones the local rows whose ID is not there, the way the delete webhooks
-would have. There is nothing more to schedule: the job checks on each run
+would have. It then asks the Storefront API which of the remaining products
+its sales channel publishes, 250 IDs a request, and records the answer, so a
+product taken off the channel stops being listed within a day. There is nothing
+more to schedule: the job checks on each run
 whether the store's last completed pass began more than `:slow_pass_interval`
 ago, and that time is kept in `shopify_sync_runs`, so it survives restarts and
 deploys. A store's first pass runs on its first reconcile run after upgrading.
@@ -614,7 +617,9 @@ The pass would rather do nothing than tombstone something that exists:
   ```
 
 A pass is recorded in `shopify_sync_runs` as a `:reconcile` run with phase
-`:slow_pass`; `object_count` is the number of rows it tombstoned.
+`:slow_pass`; `object_count` is the number of rows it tombstoned plus the number
+of products whose publication changed. A store's first pass checks every
+product for the first time, so it counts them all.
 
 This is the one repair for deletions that works on a machine Shopify's webhooks
 do not reach, such as a development copy of a production store. A full import

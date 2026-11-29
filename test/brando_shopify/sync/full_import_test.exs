@@ -5,7 +5,7 @@ defmodule BrandoShopify.Sync.FullImportTest do
   worker runs them.
   """
 
-  use BrandoShopify.DataCase, async: true
+  use BrandoShopify.DataCase, async: false
 
   alias BrandoShopify.Catalog.Collection
   alias BrandoShopify.Catalog.ContextVariant
@@ -41,6 +41,9 @@ defmodule BrandoShopify.Sync.FullImportTest do
 
       "BrandoShopifyCollectionIds", _variables ->
         ShopifyStub.id_page("collections", collection_ids)
+
+      "StorefrontProductPublication", variables ->
+        ShopifyStub.publication(variables)
     end)
 
     config
