@@ -15,6 +15,13 @@ defmodule BrandoShopifyE2E.ShopifyMock do
   def reset, do: GenServer.call(__MODULE__, :reset)
   def clear_requests, do: GenServer.call(__MODULE__, :clear_requests)
   def update_product(attrs), do: GenServer.call(__MODULE__, {:update_product, attrs})
+
+  @doc """
+  Sets what the Storefront API returns: `published` is the product GIDs it
+  knows, the way a sales channel's publication decides it, and `failing` makes
+  it answer with errors instead.
+  """
+  def update_storefront(attrs), do: GenServer.call(__MODULE__, {:update_storefront, attrs})
   def snapshot, do: GenServer.call(__MODULE__, :snapshot)
   def product_id, do: @product_id
 
@@ -39,6 +46,24 @@ defmodule BrandoShopifyE2E.ShopifyMock do
 
     {:reply, {:ok, product},
      %{state | product: product, context_title: context_title, context_price: context_price}}
+  end
+
+  def handle_call({:update_storefront, attrs}, _from, state) do
+    attrs = stringify_keys(attrs)
+
+    published =
+      case attrs["published"] do
+        ids when is_list(ids) -> MapSet.new(ids)
+        _ -> state.published
+      end
+
+    failing =
+      case attrs["failing"] do
+        failing when is_boolean(failing) -> failing
+        _ -> state.storefront_failing
+      end
+
+    {:reply, :ok, %{state | published: published, storefront_failing: failing}}
   end
 
   def handle_call(:snapshot, _from, state) do
@@ -89,8 +114,10 @@ defmodule BrandoShopifyE2E.ShopifyMock do
   end
 
   defp dispatch("StorefrontProductContextById", %{"id" => @product_id}, state) do
+    product = if published?(state, @product_id), do: contextual_product(state)
+
     body = %{
-      "data" => %{"product" => contextual_product(state)},
+      "data" => %{"product" => product},
       "extensions" => %{"context" => %{"country" => "NO", "language" => "NB"}}
     }
 
@@ -101,6 +128,34 @@ defmodule BrandoShopifyE2E.ShopifyMock do
     {%{"data" => %{"product" => nil}}, state}
   end
 
+  # The answer that must never be read as "not published": every node null,
+  # and an error saying the nulls are not an answer.
+  defp dispatch(
+         "StorefrontProductPublication",
+         %{"ids" => ids},
+         %{storefront_failing: true} = state
+       ) do
+    body = %{
+      "data" => %{"nodes" => Enum.map(ids, fn _id -> nil end)},
+      "errors" => [%{"message" => "Internal error. Looks like something went wrong on our end."}]
+    }
+
+    {body, state}
+  end
+
+  defp dispatch("StorefrontProductPublication", %{"ids" => ids} = variables, state) do
+    nodes = Enum.map(ids, fn id -> if published?(state, id), do: %{"id" => id} end)
+
+    body = %{
+      "data" => %{"nodes" => nodes},
+      "extensions" => %{
+        "context" => %{"country" => variables["country"], "language" => variables["language"]}
+      }
+    }
+
+    {body, state}
+  end
+
   defp dispatch("BrandoCart", %{"id" => id}, state) do
     cart = state.carts |> Map.get(id) |> render_cart(state.product)
     {%{"data" => %{"cart" => cart}}, state}
@@ -108,26 +163,39 @@ defmodule BrandoShopifyE2E.ShopifyMock do
 
   defp dispatch("BrandoCartCreate", variables, state) do
     input = variables["input"] || %{}
-    id = "gid://shopify/Cart/e2e-#{state.next_cart}?key=never-expose-this"
-    {lines, state} = add_lines([], input["lines"] || [], state)
 
-    cart = %{
-      id: id,
-      lines: lines,
-      note: input["note"],
-      buyer_identity: input["buyerIdentity"] || %{},
-      discount_codes: input["discountCodes"] || []
-    }
+    case refused_lines(input["lines"] || [], ["input", "lines"], state) do
+      [] ->
+        id = "gid://shopify/Cart/e2e-#{state.next_cart}?key=never-expose-this"
+        {lines, state} = add_lines([], input["lines"] || [], state)
 
-    state = %{state | carts: Map.put(state.carts, id, cart), next_cart: state.next_cart + 1}
-    mutation_response("cartCreate", cart, state)
+        cart = %{
+          id: id,
+          lines: lines,
+          note: input["note"],
+          buyer_identity: input["buyerIdentity"] || %{},
+          discount_codes: input["discountCodes"] || []
+        }
+
+        state = %{state | carts: Map.put(state.carts, id, cart), next_cart: state.next_cart + 1}
+        mutation_response("cartCreate", cart, state)
+
+      user_errors ->
+        refusal("cartCreate", user_errors, state)
+    end
   end
 
   defp dispatch("BrandoCartLinesAdd", variables, state) do
-    update_cart(state, variables["cartId"], "cartLinesAdd", fn cart, state ->
-      {lines, state} = add_lines(cart.lines, variables["lines"] || [], state)
-      {%{cart | lines: lines}, state}
-    end)
+    case refused_lines(variables["lines"] || [], ["lines"], state) do
+      [] ->
+        update_cart(state, variables["cartId"], "cartLinesAdd", fn cart, state ->
+          {lines, state} = add_lines(cart.lines, variables["lines"] || [], state)
+          {%{cart | lines: lines}, state}
+        end)
+
+      user_errors ->
+        refusal("cartLinesAdd", user_errors, state)
+    end
   end
 
   defp dispatch("BrandoCartLinesUpdate", variables, state) do
@@ -169,6 +237,31 @@ defmodule BrandoShopifyE2E.ShopifyMock do
   defp dispatch(operation, _variables, state) do
     body = %{"errors" => [%{"message" => "Unhandled E2E operation #{inspect(operation)}"}]}
     {body, state}
+  end
+
+  defp published?(state, product_id), do: MapSet.member?(state.published, product_id)
+
+  # What Shopify answers for a variant its channel does not publish: the code
+  # and the message, in the shop's language and naming the GID, are the ones
+  # reported in issue #4. The field path follows the shape of the input.
+  defp refused_lines(inputs, path, state) do
+    sellable =
+      if published?(state, state.product["id"]),
+        do: state.product |> get_in(["variants", "nodes"]) |> Enum.map(& &1["id"]),
+        else: []
+
+    for {input, index} <- Enum.with_index(inputs), input["merchandiseId"] not in sellable do
+      %{
+        "field" => path ++ [Integer.to_string(index), "merchandiseId"],
+        "message" => "Varen med ID #{input["merchandiseId"]} finnes ikke.",
+        "code" => "INVALID"
+      }
+    end
+  end
+
+  defp refusal(payload_key, user_errors, state) do
+    payload = %{"cart" => nil, "userErrors" => user_errors, "warnings" => []}
+    {%{"data" => %{payload_key => payload}}, state}
   end
 
   defp apply_line_update(line, nil), do: line
@@ -383,6 +476,8 @@ defmodule BrandoShopifyE2E.ShopifyMock do
       product: product_fixture(),
       context_title: "Brando feltstøvel",
       context_price: "1499.00",
+      published: MapSet.new([@product_id]),
+      storefront_failing: false,
       carts: %{},
       requests: %{},
       next_cart: 1,

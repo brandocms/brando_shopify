@@ -44,6 +44,12 @@ The Playwright assertions pin down these invariants:
   fetch it twice;
 - inventory-level webhooks refresh location inventory and contextual
   availability through the real worker path;
+- a product the simulated Storefront API does not return is recorded as not
+  published and hidden from every catalog read, a product not checked yet is
+  not, and an answer carrying errors changes nothing;
+- the store-wide publication refresh works in batches against real rows;
+- a variant the simulated Storefront API refuses gives the buyer a translated
+  "not available" message in the drawer and takes the product out of the shop;
 - cart create, reload, quantity update, removal, and checkout work through the
   actual UI;
 - the complete secret-bearing cart ID is encrypted in the session and never

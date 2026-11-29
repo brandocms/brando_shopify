@@ -18,6 +18,12 @@ defmodule BrandoShopifyE2EWeb.Router do
   scope "/__shopify", BrandoShopifyE2EWeb do
     post "/reset", FixtureController, :reset
     patch "/product", FixtureController, :update_product
+    patch "/storefront", FixtureController, :update_storefront
+    post "/sync", FixtureController, :sync
+    post "/products", FixtureController, :create_products
+    post "/publication/refresh", FixtureController, :refresh_publication
+    get "/catalog", FixtureController, :catalog
+    get "/catalog/product", FixtureController, :catalog_product
     get "/state", FixtureController, :state
     post "/live/sync", FixtureController, :live_sync
     get "/checkout", FixtureController, :checkout
