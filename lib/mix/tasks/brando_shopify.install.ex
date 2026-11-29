@@ -3,9 +3,9 @@ defmodule Mix.Tasks.BrandoShopify.Install do
 
   @moduledoc """
   Copies the BrandoShopify migrations into the host application's
-  `priv/repo/migrations`: the catalogue, the legal policies and the store
-  settings. A migration already there is left alone, so rerunning the task after
-  an upgrade adds only the new ones.
+  `priv/repo/migrations`: the catalogue, the legal policies, the store settings
+  and the products' Storefront publication. A migration already there is left
+  alone, so rerunning the task after an upgrade adds only the new ones.
 
       mix brando_shopify.install
 
@@ -35,12 +35,14 @@ defmodule Mix.Tasks.BrandoShopify.Install do
 
     # Ordered oldest first. Each is copied only when the host does not already
     # have it, so running the task again after upgrading the package picks up
-    # new tables without disturbing migrations that have already run. The
-    # index offsets the timestamp so a fresh install orders them correctly.
+    # new tables and columns without disturbing migrations that have already
+    # run. The index offsets the timestamp so a fresh install orders them
+    # correctly, and one that alters a table comes after the one creating it.
     [
       {"migration.exs", "create_shopify_catalog"},
       {"policies_migration.exs", "create_shopify_policies"},
-      {"settings_migration.exs", "create_shopify_settings"}
+      {"settings_migration.exs", "create_shopify_settings"},
+      {"publication_migration.exs", "add_shopify_storefront_publication"}
     ]
     |> Enum.with_index()
     |> Enum.each(fn {{template_name, migration_name}, index} ->

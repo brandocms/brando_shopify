@@ -3,9 +3,11 @@ defmodule BrandoShopify.Storefront do
   Buyer-facing catalog queries against the Storefront GraphQL API.
 
   Background sync uses `product_by_id/2` to persist each configured
-  country/language projection. The handle/ID helpers remain public for callers
-  that deliberately need a live Storefront request, but catalog/template APIs
-  never invoke them implicitly. Cart and checkout operations remain live.
+  country/language projection, and `published_product_ids/2` to learn which
+  products are published to the storefront's sales channel. The handle/ID
+  helpers remain public for callers that deliberately need a live Storefront
+  request, but catalog/template APIs never invoke them implicitly. Cart and
+  checkout operations remain live.
   """
 
   alias BrandoShopify.GraphQL
@@ -115,6 +117,20 @@ defmodule BrandoShopify.Storefront do
       ... on Product {
         ...StorefrontProduct
       }
+    }
+  }
+  """
+
+  # IDs only. Publication is a yes or no per product, and the full fragment
+  # above costs 250 variants for each of up to 250 products.
+  @publication_by_ids """
+  query StorefrontProductPublication(
+    $ids: [ID!]!,
+    $country: CountryCode,
+    $language: LanguageCode
+  ) @inContext(country: $country, language: $language) {
+    nodes(ids: $ids) {
+      id
     }
   }
   """
@@ -331,6 +347,87 @@ defmodule BrandoShopify.Storefront do
      %BrandoShopify.Error{
        kind: :user,
        message: "Shopify accepts at most 250 IDs per request"
+     }}
+  end
+
+  @doc """
+  Reports which of up to 250 product GIDs the Storefront API returns.
+
+  The Storefront API only returns products published to the sales channel its
+  token belongs to, so a GID missing from the result is a product that cannot
+  be added to a cart. `nodes(ids:)` answers each ID in place, with `null` for
+  one it does not return, and only that `null` counts as "not published":
+
+    * a transport, HTTP or GraphQL error is an error, and so is a response that
+      carries `errors` next to its data;
+    * a response whose `nodes` do not line up with the IDs asked for — a
+      different length, or a node that was not asked for — is an
+      `:invalid_response` error rather than a guess.
+
+  Pass `:country` and `:language` to ask in a buyer context; the applied
+  context is verified as in `product_by_id/2`.
+  """
+  @spec published_product_ids([String.t()], keyword()) ::
+          {:ok, MapSet.t(String.t())} | {:error, BrandoShopify.Error.t()}
+  def published_product_ids(ids, opts \\ [])
+
+  def published_product_ids([], _opts), do: {:ok, MapSet.new()}
+
+  def published_product_ids(ids, opts) when is_list(ids) do
+    if length(ids) <= 250,
+      do: fetch_published_product_ids(Enum.uniq(ids), opts),
+      else: too_many_ids()
+  end
+
+  defp fetch_published_product_ids(ids, opts) do
+    variables =
+      %{"ids" => ids}
+      |> put_context(opts)
+
+    with {:ok, response} <-
+           GraphQL.request(:storefront, @publication_by_ids, variables,
+             operation_name: "StorefrontProductPublication",
+             store: opts[:store] || :default,
+             config: opts[:config],
+             http: opts[:http],
+             req_options: opts[:req_options] || []
+           ),
+         :ok <- validate_applied_context(response, opts) do
+      published_nodes(response.data["nodes"], ids)
+    end
+  end
+
+  defp published_nodes(nodes, ids) when is_list(nodes) do
+    if length(nodes) == length(ids),
+      do: collect_published(nodes, MapSet.new(ids)),
+      else: unexpected_publication_nodes()
+  end
+
+  defp published_nodes(_nodes, _ids), do: unexpected_publication_nodes()
+
+  defp collect_published(nodes, requested) do
+    Enum.reduce_while(nodes, {:ok, MapSet.new()}, fn node, {:ok, published} ->
+      case published_node(node, requested) do
+        :unpublished -> {:cont, {:ok, published}}
+        {:published, id} -> {:cont, {:ok, MapSet.put(published, id)}}
+        :unexpected -> {:halt, unexpected_publication_nodes()}
+      end
+    end)
+  end
+
+  defp published_node(nil, _requested), do: :unpublished
+
+  defp published_node(%{"id" => id}, requested) do
+    if MapSet.member?(requested, id), do: {:published, id}, else: :unexpected
+  end
+
+  defp published_node(_node, _requested), do: :unexpected
+
+  defp unexpected_publication_nodes do
+    {:error,
+     %BrandoShopify.Error{
+       kind: :invalid_response,
+       message: "Shopify's answer does not line up with the product IDs asked for"
      }}
   end
 

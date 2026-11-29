@@ -13,6 +13,11 @@ defmodule BrandoShopify.Sync.Persister do
   alias BrandoShopify.Catalog.Variant
   alias BrandoShopify.Sync.Mapper
 
+  # What a product upsert leaves as it is. The Admin API says nothing about
+  # Storefront publication, so replacing these would reset every product to
+  # "not checked" each time it synced.
+  @product_kept [:id, :inserted_at, :on_storefront, :storefront_checked_at]
+
   @doc "Atomically replaces the local projection of one complete product."
   def persist_product(repo, store, node) do
     repo.transaction(fn -> do_persist_product(repo, store, node) end)
@@ -21,7 +26,15 @@ defmodule BrandoShopify.Sync.Persister do
   defp do_persist_product(repo, store, node) do
     now = DateTime.utc_now()
     product_attrs = Mapper.product(store, node, now)
-    product = upsert(repo, Product.changeset(%Product{}, product_attrs))
+
+    product =
+      upsert(
+        repo,
+        Product.changeset(%Product{}, product_attrs),
+        [:store, :shopify_id],
+        @product_kept
+      )
+
     variants = Mapper.nodes(node["variants"])
     collections = Mapper.nodes(node["collections"])
 
@@ -234,6 +247,38 @@ defmodule BrandoShopify.Sync.Persister do
 
       tombstone_product_inventory(repo, store, shopify_id, now)
     end)
+  end
+
+  @doc """
+  Records what the Storefront API answered for a set of product GIDs.
+
+  Both lists are definite answers: `published` came back as nodes and
+  `unpublished` came back as `null`. A product in neither list is not touched,
+  which is what leaves the flag alone when a request failed.
+  """
+  def record_storefront_publication(
+        repo,
+        store,
+        published,
+        unpublished,
+        now \\ DateTime.utc_now()
+      ) do
+    repo.transaction(fn ->
+      %{
+        published: set_storefront_publication(repo, store, published, true, now),
+        unpublished: set_storefront_publication(repo, store, unpublished, false, now)
+      }
+    end)
+  end
+
+  defp set_storefront_publication(_repo, _store, [], _published?, _now), do: 0
+
+  defp set_storefront_publication(repo, store, shopify_ids, published?, now) do
+    from(product in Product,
+      where: product.store == ^to_string(store) and product.shopify_id in ^shopify_ids
+    )
+    |> repo.update_all(set: [on_storefront: published?, storefront_checked_at: now])
+    |> elem(0)
   end
 
   @doc "Replaces a collection and its complete local product membership."
@@ -466,9 +511,14 @@ defmodule BrandoShopify.Sync.Persister do
     |> elem(0)
   end
 
-  defp upsert(repo, changeset, conflict_target \\ [:store, :shopify_id]) do
+  defp upsert(
+         repo,
+         changeset,
+         conflict_target \\ [:store, :shopify_id],
+         kept \\ [:id, :inserted_at]
+       ) do
     case repo.insert(changeset,
-           on_conflict: {:replace_all_except, [:id, :inserted_at]},
+           on_conflict: {:replace_all_except, kept},
            conflict_target: conflict_target,
            returning: true
          ) do

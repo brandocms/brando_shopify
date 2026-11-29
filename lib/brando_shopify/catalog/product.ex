@@ -4,6 +4,22 @@ defmodule BrandoShopify.Catalog.Product do
 
   Commerce-owned fields are updated only by sync. Put Brando-authored editorial
   content in an application-owned Blueprint related by `product_id`.
+
+  ## Storefront publication
+
+  `on_storefront` records whether the Storefront API returns the product, which
+  is whether it is published to the sales channel the storefront token belongs
+  to (usually Headless). The Admin API reports a product as `ACTIVE` either way,
+  and a product missing from that channel cannot be added to a cart.
+
+    * `nil` — not checked yet. Treated as published, so nothing is hidden on
+      the strength of a check that has not run.
+    * `true` — the Storefront API returned it.
+    * `false` — the Storefront API answered `null` for it.
+
+  `storefront_checked_at` is when that answer was last recorded. Both are
+  written by `BrandoShopify.Sync` only, and survive a product sync: the Admin
+  API has nothing to say about them.
   """
 
   use Ecto.Schema
@@ -50,6 +66,8 @@ defmodule BrandoShopify.Catalog.Product do
     field(:remote_updated_at, :utc_datetime_usec)
     field(:synced_at, :utc_datetime_usec)
     field(:deleted_at, :utc_datetime_usec)
+    field(:on_storefront, :boolean)
+    field(:storefront_checked_at, :utc_datetime_usec)
     field(:source_data, :map, default: %{})
 
     has_many(:variants, Variant, where: [deleted_at: nil])

@@ -5,9 +5,29 @@ defmodule BrandoShopify.Sync do
   Product webhooks call `sync_product/2`; scheduled reconciliation calls
   `reconcile/2` and, about once a day, `slow_pass/1`; initial and large resyncs
   use Shopify bulk operations.
+
+  ## Storefront publication
+
+  The Admin API reports a product as `ACTIVE` whether or not it is published to
+  the sales channel the storefront token belongs to, and a product missing from
+  that channel cannot be added to a cart. The Storefront API returns only what
+  its channel publishes, so sync asks it and records the answer in
+  `Product.on_storefront`:
+
+    * `sync_product/2` records it for the one product;
+    * a full import records it for the whole store before the run completes;
+    * `refresh_storefront_publication/1` records it for the whole store on
+      demand. Publishing or unpublishing a product does not reliably fire
+      `products/update`, so this is the one to run periodically.
+
+  "Published" means the Storefront API returns the product in its default
+  context or in any configured catalog context. Only a `null` it answered for
+  the product counts as "not published"; an error leaves the flag as it was.
   """
 
   import Ecto.Query, only: [from: 2]
+
+  require Logger
 
   alias BrandoShopify.Admin
   alias BrandoShopify.Catalog.InventoryItem
@@ -22,8 +42,26 @@ defmodule BrandoShopify.Sync do
   alias BrandoShopify.Sync.Run
   alias BrandoShopify.Sync.SlowPass
   alias BrandoShopify.Sync.Sweep
+  alias BrandoShopify.Workers.Product, as: ProductWorker
 
-  @doc "Fetches and atomically upserts one complete Shopify product."
+  # Shopify's cap on `nodes(ids:)`.
+  @publication_batch_size 250
+
+  @typedoc "What `refresh_storefront_publication/1` found, across every batch."
+  @type publication_summary :: %{
+          checked: non_neg_integer(),
+          published: non_neg_integer(),
+          unpublished: non_neg_integer(),
+          changed: non_neg_integer()
+        }
+
+  @doc """
+  Fetches and atomically upserts one complete Shopify product.
+
+  Also records whether the product is published to the storefront's sales
+  channel. A configured catalog context that returns the product has answered
+  that already; only a product no context returned costs a request of its own.
+  """
   def sync_product(product_id, opts \\ []) when is_binary(product_id) do
     store = opts[:store] || :default
     config = opts[:config] || Config.fetch!(store)
@@ -41,8 +79,37 @@ defmodule BrandoShopify.Sync do
 
   defp persist_synced_product(repo, config, remote_product, opts) do
     with {:ok, product} <- Persister.persist_product(repo, config.name, remote_product),
-         :ok <- sync_product_contexts(product, config, opts) do
-      {:ok, product}
+         {:ok, in_a_context?} <- sync_product_contexts(product, config, opts),
+         {:ok, published?} <- storefront_published?(product, in_a_context?, config, opts) do
+      record_storefront_publication(repo, config, product, published?)
+    end
+  end
+
+  defp storefront_published?(_product, true, _config, _opts), do: {:ok, true}
+
+  defp storefront_published?(product, false, config, opts) do
+    request = [config: config, req_options: opts[:req_options] || []]
+
+    with {:ok, published} <- Storefront.published_product_ids([product.shopify_id], request) do
+      {:ok, MapSet.member?(published, product.shopify_id)}
+    end
+  end
+
+  defp record_storefront_publication(repo, config, product, published?) do
+    now = DateTime.utc_now()
+
+    {published, unpublished} =
+      if published?, do: {[product.shopify_id], []}, else: {[], [product.shopify_id]}
+
+    with {:ok, _counts} <-
+           Persister.record_storefront_publication(
+             repo,
+             config.name,
+             published,
+             unpublished,
+             now
+           ) do
+      {:ok, %{product | on_storefront: published?, storefront_checked_at: now}}
     end
   end
 
@@ -181,7 +248,8 @@ defmodule BrandoShopify.Sync do
          {:ok, _product_tombstones} <-
            Persister.tombstone_products_synced_before(repo, config.name, run.started_at),
          {:ok, _collection_tombstones} <- Sweep.collections(config),
-         :ok <- sync_contexts_since(repo, config, run.started_at) do
+         :ok <- sync_contexts_since(repo, config, run.started_at),
+         {:ok, _publication} <- refresh_storefront_publication(config: config) do
       run
       |> Run.changeset(%{
         status: :completed,
@@ -217,6 +285,226 @@ defmodule BrandoShopify.Sync do
           result
       end
     end
+  end
+
+  @doc """
+  Asks the Storefront API which of a store's products it returns, and records
+  the answer on every local product that is not deleted.
+
+  Products are read in ID order and asked about in batches, since Shopify
+  accepts at most 250 IDs in one `nodes(ids:)`. Each batch is written before
+  the next is fetched, and the work is idempotent: running it again after a
+  failure repeats nothing harmful.
+
+  Only a product Shopify answered `null` for is recorded as not published. If a
+  request fails, or its answer does not line up with the IDs asked for, the
+  function stops and returns the error; that batch and the ones after it keep
+  the flags they had.
+
+  A product that was recorded as not published and is now published has its
+  product sync queued when the store has catalog contexts, because nothing else
+  would refresh the context rows it lost or left stale while it was hidden.
+
+  Nothing schedules this function. Run it periodically.
+
+  ## Options
+
+    * `:store` — configured store name, defaults to `:default`
+    * `:config` — an already built `BrandoShopify.Config`
+    * `:batch_size` — products per request, 1 to 250, defaults to 250
+    * `:req_options` — request overrides, mainly useful in tests
+
+  ## Returns
+
+      {:ok, %{checked: 120, published: 117, unpublished: 3, changed: 1}}
+
+  `changed` counts the products whose recorded flag differs from what it was,
+  a first check included. `{:error, error}` carries the `BrandoShopify.Error`
+  of the failed request, or the reason a write or a queued sync was refused.
+  """
+  @spec refresh_storefront_publication(keyword()) ::
+          {:ok, publication_summary()} | {:error, Error.t() | term()}
+  def refresh_storefront_publication(opts \\ []) do
+    config = opts[:config] || Config.fetch!(opts[:store] || :default)
+
+    job = %{
+      config: config,
+      repo: Config.repo!(config),
+      batch_size: publication_batch_size(opts[:batch_size]),
+      req_options: opts[:req_options] || []
+    }
+
+    summary = %{checked: 0, published: 0, unpublished: 0, changed: 0}
+
+    with {:ok, summary} <- refresh_publication_after(0, summary, job) do
+      warn_when_nothing_is_published(config, summary)
+      {:ok, summary}
+    end
+  end
+
+  defp publication_batch_size(size) when is_integer(size),
+    do: size |> max(1) |> min(@publication_batch_size)
+
+  defp publication_batch_size(_size), do: @publication_batch_size
+
+  defp refresh_publication_after(after_id, summary, job) do
+    case publication_batch(job, after_id) do
+      [] -> {:ok, summary}
+      products -> refresh_publication_from(products, summary, job)
+    end
+  end
+
+  defp refresh_publication_from(products, summary, job) do
+    case refresh_publication_batch(products, job) do
+      {:ok, batch} ->
+        summary = Map.merge(summary, batch, fn _key, total, count -> total + count end)
+        last_id = products |> Enum.map(& &1.id) |> Enum.max()
+        refresh_publication_after(last_id, summary, job)
+
+      {:error, error} ->
+        {:error, error}
+    end
+  end
+
+  defp publication_batch(job, after_id) do
+    from(product in Product,
+      where:
+        product.store == ^to_string(job.config.name) and is_nil(product.deleted_at) and
+          product.id > ^after_id,
+      order_by: [asc: product.id],
+      limit: ^job.batch_size,
+      select: struct(product, [:id, :shopify_id, :on_storefront])
+    )
+    |> job.repo.all()
+  end
+
+  defp refresh_publication_batch(products, job) do
+    ids = Enum.map(products, & &1.shopify_id)
+
+    with {:ok, published} <- storefront_published_ids(ids, job),
+         :ok <- queue_republished(products, published, job.config),
+         {:ok, _counts} <-
+           Persister.record_storefront_publication(
+             job.repo,
+             job.config.name,
+             Enum.filter(ids, &MapSet.member?(published, &1)),
+             Enum.reject(ids, &MapSet.member?(published, &1))
+           ) do
+      {:ok,
+       %{
+         checked: length(products),
+         published: MapSet.size(published),
+         unpublished: length(products) - MapSet.size(published),
+         changed:
+           Enum.count(products, &(&1.on_storefront != MapSet.member?(published, &1.shopify_id)))
+       }}
+    end
+  end
+
+  # A product can be left out of one market and sold in another, so the
+  # configured contexts are asked about whatever the default context did not
+  # return. Usually that is nothing, and no request is made.
+  defp storefront_published_ids(ids, job) do
+    request = [config: job.config, req_options: job.req_options]
+
+    with {:ok, published} <- Storefront.published_product_ids(ids, request) do
+      Enum.reduce_while(job.config.catalog_contexts, {:ok, published}, fn context, {:ok, seen} ->
+        published_in_context(ids, seen, context, request)
+      end)
+    end
+  end
+
+  defp published_in_context(ids, seen, context, request) do
+    missing = Enum.reject(ids, &MapSet.member?(seen, &1))
+    request = Keyword.merge(request, country: context.country, language: context.language)
+
+    case Storefront.published_product_ids(missing, request) do
+      {:ok, found} -> {:cont, {:ok, MapSet.union(seen, found)}}
+      {:error, error} -> {:halt, {:error, error}}
+    end
+  end
+
+  # Queued rather than synced here, so one product that cannot be synced is
+  # Oban's to retry and never stops the refresh at the same batch every run.
+  # Queued before the flags are written, so a refused insert leaves the product
+  # recorded as hidden and the next run tries again.
+  defp queue_republished(_products, _published, %{catalog_contexts: []}), do: :ok
+
+  defp queue_republished(products, published, config) do
+    products
+    |> Enum.filter(&(&1.on_storefront == false and MapSet.member?(published, &1.shopify_id)))
+    |> Enum.reduce_while(:ok, fn product, :ok ->
+      case queue_product_sync(config, product.shopify_id) do
+        {:ok, _job} -> {:cont, :ok}
+        {:error, error} -> {:halt, {:error, error}}
+      end
+    end)
+  end
+
+  defp queue_product_sync(config, product_id) do
+    %{store: to_string(config.name), action: "sync", product_id: product_id}
+    |> ProductWorker.new()
+    |> then(&Oban.insert(config.oban_name, &1))
+  end
+
+  # Every product missing from the channel is a legitimate state — a store
+  # being filled before it is published — and also what a token for the wrong
+  # channel looks like. The flags are right either way; the log says which
+  # question to ask.
+  defp warn_when_nothing_is_published(config, %{checked: checked, published: 0})
+       when checked > 0 do
+    Logger.warning("""
+    BrandoShopify: the Storefront API returned none of the #{checked} products of \
+    store #{inspect(config.name)}, so all of them are recorded as not published. \
+    Publish the catalogue to the sales channel the storefront token belongs to.
+    """)
+  end
+
+  defp warn_when_nothing_is_published(_config, _summary), do: :ok
+
+  @doc """
+  Queues a sync of the products that own the given variant GIDs.
+
+  For when something outside sync has reason to think the projection is stale.
+  The cart does this when Shopify refuses a variant the catalogue still lists:
+  the product sync re-reads the product and its Storefront publication, so it
+  repairs an unpublished product and a deleted variant alike.
+
+  Returns how many product syncs were queued. A variant that is not in the
+  local catalogue queues nothing, and neither does a store with no repo or no
+  running Oban, since the cart works without either.
+  """
+  @spec recheck_variants([String.t()], keyword()) :: {:ok, non_neg_integer()}
+  def recheck_variants(variant_ids, opts \\ []) when is_list(variant_ids) do
+    config = opts[:config] || Config.fetch!(opts[:store] || :default)
+
+    if variant_ids != [] and can_queue?(config) do
+      queued =
+        config
+        |> product_ids_owning(variant_ids)
+        |> Enum.count(&match?({:ok, _job}, queue_product_sync(config, &1)))
+
+      {:ok, queued}
+    else
+      {:ok, 0}
+    end
+  end
+
+  defp can_queue?(%{repo: repo, oban_name: oban_name}) do
+    is_atom(repo) and not is_nil(repo) and is_pid(Oban.whereis(oban_name))
+  end
+
+  defp product_ids_owning(config, variant_ids) do
+    from(variant in Variant,
+      join: product in Product,
+      on: variant.product_id == product.id,
+      where:
+        variant.store == ^to_string(config.name) and variant.shopify_id in ^variant_ids and
+          is_nil(product.deleted_at),
+      distinct: true,
+      select: product.shopify_id
+    )
+    |> Config.repo!(config).all()
   end
 
   @doc """
@@ -439,9 +727,14 @@ defmodule BrandoShopify.Sync do
     end)
   end
 
+  # Reports whether any configured context returned the product: a product the
+  # Storefront API returns in a context is published to its channel.
   defp sync_product_contexts(product, config, opts) do
-    Enum.reduce_while(config.catalog_contexts, :ok, fn context, :ok ->
-      sync_product_context(product, context, config, opts)
+    Enum.reduce_while(config.catalog_contexts, {:ok, false}, fn context, {:ok, seen?} ->
+      case sync_product_context(product, context, config, opts) do
+        {:ok, found?} -> {:cont, {:ok, seen? or found?}}
+        {:error, error} -> {:halt, {:error, error}}
+      end
     end)
   end
 
@@ -457,24 +750,24 @@ defmodule BrandoShopify.Sync do
     case Storefront.product_by_id(product.shopify_id, storefront_opts) do
       {:ok, nil} -> delete_product_context(product, context, config)
       {:ok, remote_product} -> persist_product_context(product, context, config, remote_product)
-      {:error, error} -> {:halt, {:error, error}}
+      {:error, error} -> {:error, error}
     end
   end
 
   defp delete_product_context(product, context, config) do
     Config.repo!(config)
     |> Persister.delete_product_context(config.name, context.key, product.id)
-    |> context_sync_result()
+    |> context_sync_result(false)
   end
 
   defp persist_product_context(product, context, config, remote_product) do
     Config.repo!(config)
     |> Persister.persist_product_context(config.name, context, product, remote_product)
-    |> context_sync_result()
+    |> context_sync_result(true)
   end
 
-  defp context_sync_result({:ok, _}), do: {:cont, :ok}
-  defp context_sync_result({:error, error}), do: {:halt, {:error, error}}
+  defp context_sync_result({:ok, _}, found?), do: {:ok, found?}
+  defp context_sync_result({:error, error}, _found?), do: {:error, error}
 
   defp sync_contexts_since(_repo, %{catalog_contexts: []}, _since), do: :ok
 
@@ -488,7 +781,7 @@ defmodule BrandoShopify.Sync do
     |> repo.all()
     |> Enum.reduce_while(:ok, fn product, :ok ->
       case sync_product_contexts(product, config, []) do
-        :ok -> {:cont, :ok}
+        {:ok, _in_a_context?} -> {:cont, :ok}
         {:error, error} -> {:halt, {:error, error}}
       end
     end)
