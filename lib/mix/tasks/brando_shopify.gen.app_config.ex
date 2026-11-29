@@ -48,6 +48,31 @@ defmodule Mix.Tasks.BrandoShopify.Gen.AppConfig do
 
   @impl Mix.Task
   def run(args) do
+    opts = parse!(args)
+    client_id = opts[:client_id] || Mix.raise("--client-id is required")
+    name = name!(opts)
+    hosts = opts |> Keyword.get_values(:oauth_host) |> Enum.map(&origin!(&1, "--oauth-host"))
+
+    callback_path =
+      "/" <> String.trim_leading(opts[:callback_path] || @default_callback_path, "/")
+
+    app_url = opts[:app_url] || List.first(hosts) || "https://example.com"
+    webhooks_url = webhooks_url!(opts, hosts)
+
+    toml =
+      render(
+        client_id: client_id,
+        name: name,
+        app_url: https!(app_url, "--app-url"),
+        redirect_urls: Enum.map(hosts, &(&1 <> callback_path)),
+        webhooks_url: webhooks_url
+      )
+
+    filename = if opts[:config], do: "shopify.app.#{opts[:config]}.toml", else: "shopify.app.toml"
+    write(Path.join(Path.dirname(Mix.Project.project_file()), filename), toml, opts)
+  end
+
+  defp parse!(args) do
     {opts, _argv, invalid} =
       OptionParser.parse(args,
         strict: [
@@ -64,19 +89,20 @@ defmodule Mix.Tasks.BrandoShopify.Gen.AppConfig do
 
     if invalid != [], do: Mix.raise("invalid options: #{inspect(invalid)}")
 
-    client_id = opts[:client_id] || Mix.raise("--client-id is required")
+    opts
+  end
+
+  defp name!(opts) do
     name = opts[:name] || Mix.raise("--name is required")
 
     if String.length(name) > @max_name_length do
       Mix.raise("--name is #{String.length(name)} characters; Shopify allows #{@max_name_length}")
     end
 
-    hosts = opts |> Keyword.get_values(:oauth_host) |> Enum.map(&origin!(&1, "--oauth-host"))
+    name
+  end
 
-    callback_path =
-      "/" <> String.trim_leading(opts[:callback_path] || @default_callback_path, "/")
-
-    app_url = opts[:app_url] || List.first(hosts) || "https://example.com"
+  defp webhooks_url!(opts, hosts) do
     webhooks_url = opts[:webhooks_url] && https!(opts[:webhooks_url], "--webhooks-url")
 
     # `shopify app deploy` rejects this pairing, but only after the version is
@@ -90,17 +116,10 @@ defmodule Mix.Tasks.BrandoShopify.Gen.AppConfig do
       """)
     end
 
-    toml =
-      render(
-        client_id: client_id,
-        name: name,
-        app_url: https!(app_url, "--app-url"),
-        redirect_urls: Enum.map(hosts, &(&1 <> callback_path)),
-        webhooks_url: webhooks_url
-      )
+    webhooks_url
+  end
 
-    filename = if opts[:config], do: "shopify.app.#{opts[:config]}.toml", else: "shopify.app.toml"
-    destination = Path.join(Path.dirname(Mix.Project.project_file()), filename)
+  defp write(destination, toml, opts) do
     relative = Path.relative_to_cwd(destination)
 
     if File.exists?(destination) and opts[:force] != true do
