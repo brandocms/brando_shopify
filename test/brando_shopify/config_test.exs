@@ -156,6 +156,23 @@ defmodule BrandoShopify.ConfigTest do
              )
   end
 
+  test "the slow pass runs daily unless the store says otherwise" do
+    base = [shop_domain: "demo.myshopify.com", storefront_token_type: :none]
+
+    assert {:ok, %Config{slow_pass_interval: 86_400}} = Config.new(:default, base)
+
+    assert {:ok, %Config{slow_pass_interval: 3_600}} =
+             Config.new(:default, base ++ [slow_pass_interval: 3_600])
+
+    assert {:ok, %Config{slow_pass_interval: :never}} =
+             Config.new(:default, base ++ [slow_pass_interval: :never])
+
+    for invalid <- [0, -60, 1.5, "daily", :daily] do
+      assert {:error, {:invalid_slow_pass_interval, ^invalid}} =
+               Config.new(:default, base ++ [slow_pass_interval: invalid])
+    end
+  end
+
   def admin_token, do: "admin-token"
   def preview_visibility, do: :preview
 end

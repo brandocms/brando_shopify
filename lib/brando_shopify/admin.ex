@@ -9,6 +9,12 @@ defmodule BrandoShopify.Admin do
   alias BrandoShopify.Admin.Documents
   alias BrandoShopify.Error
   alias BrandoShopify.GraphQL
+  alias BrandoShopify.GraphQL.Response
+
+  # The longest a listing waits for Shopify's cost bucket to refill before its
+  # next page. A wait this long means the bucket is being drained by something
+  # else, and the next page is better refused than waited for.
+  @max_budget_wait 10_000
 
   @connections %{
     "variants" => {&Documents.product_variants/0, "BrandoShopifyProductVariants"},
@@ -40,6 +46,27 @@ defmodule BrandoShopify.Admin do
     # returns everything changed since that midnight UTC.
     query = ~s(updated_at:>="#{iso8601(since)}")
     collect_updated(nil, query, [], opts)
+  end
+
+  @doc """
+  Lists the ID of every product in the store, whatever its status.
+
+  All of it or nothing: a failed page, a page Shopify cut short, or a listing
+  that does not say whether more follows is an error, never a shorter list.
+  `BrandoShopify.Sync.Sweep` tombstones what is missing from this list, so a
+  list that is quietly incomplete would delete products that still exist.
+  """
+  @spec all_product_ids(keyword()) :: {:ok, [String.t()]} | {:error, Error.t()}
+  def all_product_ids(opts \\ []) do
+    listing = {"products", Documents.product_ids(), "BrandoShopifyProductIds"}
+    collect_ids(listing, nil, [], opts)
+  end
+
+  @doc "Lists the ID of every collection in the store, on the same terms as `all_product_ids/1`."
+  @spec all_collection_ids(keyword()) :: {:ok, [String.t()]} | {:error, Error.t()}
+  def all_collection_ids(opts \\ []) do
+    listing = {"collections", Documents.collection_ids(), "BrandoShopifyCollectionIds"}
+    collect_ids(listing, nil, [], opts)
   end
 
   @doc "Fetches a collection and every product ID in its membership."
@@ -280,6 +307,72 @@ defmodule BrandoShopify.Admin do
       _ -> {:error, invalid_response("Shopify omitted the products connection")}
     end
   end
+
+  defp collect_ids({root, document, operation} = listing, cursor, pages, opts) do
+    with {:ok, response} <- request(document, %{"after" => cursor}, operation, opts),
+         {:ok, ids, next_cursor} <- id_page(response.data[root], root, cursor) do
+      pages = [ids | pages]
+
+      if next_cursor do
+        await_budget(response)
+        collect_ids(listing, next_cursor, pages, opts)
+      else
+        {:ok, pages |> Enum.reverse() |> Enum.concat()}
+      end
+    end
+  end
+
+  # Deliberately stricter than the other paginators here, which read a missing
+  # `pageInfo` as the last page. For them a short read means a later sync fills
+  # it in; for a listing whose absences are acted on, it means deletions.
+  defp id_page(
+         %{"nodes" => nodes, "pageInfo" => %{"hasNextPage" => more?} = page_info},
+         root,
+         cursor
+       )
+       when is_list(nodes) and is_boolean(more?) do
+    ids = Enum.map(nodes, & &1["id"])
+    next_cursor = page_info["endCursor"]
+
+    cond do
+      not Enum.all?(ids, &is_binary/1) ->
+        {:error, invalid_response("Shopify returned a #{root} page with a node that has no ID")}
+
+      not more? ->
+        {:ok, ids, nil}
+
+      is_binary(next_cursor) and next_cursor != cursor ->
+        {:ok, ids, next_cursor}
+
+      true ->
+        {:error,
+         invalid_response("Shopify said more #{root} follow, without a cursor to reach them")}
+    end
+  end
+
+  defp id_page(_connection, root, _cursor) do
+    {:error, invalid_response("Shopify returned an incomplete #{root} page")}
+  end
+
+  # Every Admin response says what the cost bucket holds. A long listing spends
+  # it faster than it refills, and a throttled page fails the whole listing. The
+  # retry would start from the first page and be throttled at the same one, so
+  # a large catalog would never be listed. Waiting here for the points the next
+  # page needs avoids that.
+  defp await_budget(%Response{extensions: %{"cost" => cost}}) when is_map(cost) do
+    needed = cost["requestedQueryCost"]
+    available = get_in(cost, ["throttleStatus", "currentlyAvailable"])
+    rate = get_in(cost, ["throttleStatus", "restoreRate"])
+
+    if is_number(needed) and is_number(available) and is_number(rate) and rate > 0 and
+         available < needed do
+      Process.sleep(min(ceil((needed - available) / rate * 1_000), @max_budget_wait))
+    end
+
+    :ok
+  end
+
+  defp await_budget(_response), do: :ok
 
   defp collect_collection(collection_id, cursor, collection, product_ids, opts) do
     variables = %{"id" => collection_id, "after" => cursor}

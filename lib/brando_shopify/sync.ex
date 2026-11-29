@@ -3,7 +3,8 @@ defmodule BrandoShopify.Sync do
   Catalog synchronization entry points.
 
   Product webhooks call `sync_product/2`; scheduled reconciliation calls
-  `reconcile/2`; initial and large resyncs use Shopify bulk operations.
+  `reconcile/2` and, about once a day, `slow_pass/1`; initial and large resyncs
+  use Shopify bulk operations.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -19,6 +20,8 @@ defmodule BrandoShopify.Sync do
   alias BrandoShopify.Sync.InventoryBulkImporter
   alias BrandoShopify.Sync.Persister
   alias BrandoShopify.Sync.Run
+  alias BrandoShopify.Sync.SlowPass
+  alias BrandoShopify.Sync.Sweep
 
   @doc "Fetches and atomically upserts one complete Shopify product."
   def sync_product(product_id, opts \\ []) when is_binary(product_id) do
@@ -214,13 +217,48 @@ defmodule BrandoShopify.Sync do
     end
   end
 
-  @doc "Returns the most recent completed synchronization time."
+  @doc """
+  Runs the store's slow checks now, whenever the last pass was, and records it.
+
+  Returns what each check changed, `{:ok, %{deleted: %{products: 2, collections:
+  0}}}`, or the first error. See `BrandoShopify.Sync.SlowPass`.
+  """
+  def slow_pass(opts \\ []) do
+    SlowPass.run(opts[:config] || Config.fetch!(opts[:store] || :default))
+  end
+
+  @doc "Whether the store's scheduled slow pass is due."
+  def slow_pass_due?(opts \\ []) do
+    SlowPass.due?(opts[:config] || Config.fetch!(opts[:store] || :default))
+  end
+
+  @doc """
+  Tombstones the products and collections that are no longer in Shopify.
+
+  This is the slow pass's first check on its own, unrecorded. Its one use is
+  `allow_empty: true`, for a store that really was emptied: a listing with no
+  products is otherwise refused. See `BrandoShopify.Sync.Sweep`.
+  """
+  def sweep_deleted(opts \\ []) do
+    config = opts[:config] || Config.fetch!(opts[:store] || :default)
+    Sweep.run(config, Keyword.take(opts, [:allow_empty]))
+  end
+
+  @doc """
+  Returns the most recent completed synchronization time.
+
+  Slow passes do not count. This is where reconciliation resumes from, and a
+  slow pass fetches no changes: counting one would skip whatever changed while
+  it ran.
+  """
   def last_completed_at(opts \\ []) do
     config = opts[:config] || Config.fetch!(opts[:store] || :default)
     repo = Config.repo!(config)
 
     from(run in Run,
-      where: run.store == ^to_string(config.name) and run.status == :completed,
+      where:
+        run.store == ^to_string(config.name) and run.status == :completed and
+          run.phase != :slow_pass,
       order_by: [desc: run.completed_at],
       limit: 1,
       select: run.completed_at

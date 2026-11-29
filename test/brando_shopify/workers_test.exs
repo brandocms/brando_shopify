@@ -14,6 +14,7 @@ defmodule BrandoShopify.WorkersTest do
   alias BrandoShopify.Workers.Collection, as: CollectionWorker
   alias BrandoShopify.Workers.Inventory, as: InventoryWorker
   alias BrandoShopify.Workers.Product, as: ProductWorker
+  alias BrandoShopify.Workers.Reconcile, as: ReconcileWorker
 
   describe "unique configuration" do
     test "collection sync dedupes against pending jobs only" do
@@ -37,6 +38,22 @@ defmodule BrandoShopify.WorkersTest do
         unique_for(InventoryWorker.new(%{store: "default", inventory_item_id: "1234567890"}))
 
       refute :completed in unique.states
+    end
+
+    test "reconciliation dedupes against pending jobs only" do
+      # A scheduled run completes every quarter of an hour. Counting it would
+      # swallow every run an administrator starts.
+      unique = unique_for(ReconcileWorker.new(%{store: "default"}))
+
+      refute :completed in unique.states
+      assert unique.keys == [:store, :slow_pass]
+    end
+
+    test "a run that asks for a slow pass is not folded into one that will not make it" do
+      scheduled = unique_args(ReconcileWorker.new(%{store: "default"}))
+      asked = unique_args(ReconcileWorker.new(%{store: "default", slow_pass: true}))
+
+      refute scheduled == asked
     end
 
     test "a repeated change to the same collection is a distinct job" do

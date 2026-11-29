@@ -422,6 +422,42 @@ defmodule BrandoShopify.Admin.Documents do
     """
   end
 
+  # The two ID listings select nothing but the ID, so a page of 250 costs as
+  # little as a page can. They are sorted by ID because that order cannot change
+  # under the cursor: a product edited while the listing is read keeps its place,
+  # where `UPDATED_AT` would move it past the cursor or back behind it.
+  def product_ids do
+    """
+    query BrandoShopifyProductIds($after: String) {
+      products(first: 250, after: $after, sortKey: ID) {
+        nodes {
+          id
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+    """
+  end
+
+  def collection_ids do
+    """
+    query BrandoShopifyCollectionIds($after: String) {
+      collections(first: 250, after: $after, sortKey: ID) {
+        nodes {
+          id
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+    """
+  end
+
   def collection do
     """
     query BrandoShopifyCollection($id: ID!, $after: String) {

@@ -86,6 +86,32 @@ The harness defaults to port 4455 and a `brando_shopify_e2e` PostgreSQL
 database. `PLAYWRIGHT_PORT` and `SHOPIFY_E2E_DATABASE_URL` override those
 defaults. Every Playwright test runs in its own Phoenix SQL Sandbox transaction.
 
+## Tests that need a database
+
+The unit suite runs without a database, with one exception. What a sync does to
+rows that are already there — which it tombstones, which it spares — is only as
+true as the SQL, and a mistake there empties a shop. Those tests are tagged
+`:database` (`use BrandoShopify.DataCase`) and run against PostgreSQL:
+
+- `test/brando_shopify/sync/sweep_test.exs`: the ID sweep and its safety rules;
+- `test/brando_shopify/sync/slow_pass_test.exs`: the recorded pass and when the
+  next is due;
+- `test/brando_shopify/workers/reconcile_test.exs`: the reconcile worker.
+
+`test/support/database.exs` creates the database and migrates it with the
+migrations `mix brando_shopify.install` copies into a host, so those run for
+real too. Each test runs in an SQL Sandbox transaction. Shopify is
+`BrandoShopify.ShopifyStub`, a function per test at the `BrandoShopify.HTTP`
+boundary; because it runs in the test's process, it can do what a webhook would
+have done between two pages of a listing.
+
+The database is `postgres://postgres:postgres@localhost/brando_shopify_test`
+unless `BRANDO_SHOPIFY_TEST_DATABASE_URL` says otherwise. When the variable is
+unset and no server answers, the `:database` tests are excluded with a notice
+and the rest of the suite runs; when it is set, an unreachable database is an
+error. CI sets it. After changing an install migration, drop the database:
+versions that already ran are skipped.
+
 ## Live development-store contract
 
 The live suite is intentionally small. It catches access-scope, GraphQL schema,
@@ -137,4 +163,4 @@ mix quality
 
 This verifies formatting, compiles with warnings as errors, runs the package's
 strict Credo and ExSlop rules across both `lib/` and `e2e/lib/`, and executes the
-unit suite.
+unit suite, with the `:database` tests when PostgreSQL is reachable.

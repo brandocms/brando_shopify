@@ -2,6 +2,38 @@
 
 ## 0.2.0-dev
 
+- Remove products and collections that were deleted in Shopify without the
+  delete webhook arriving. Reconciliation asks for what changed, and a deleted
+  product is in no such list, so a lost `products/delete` left it in the
+  catalog for good. `BrandoShopify.Workers.Reconcile` now also makes a *slow
+  pass* about once a day: it lists every product and collection ID in the store
+  and tombstones the local rows that are gone, as the delete webhooks would
+  have. Hosts that already schedule the worker need no new crontab entry; the
+  first pass runs on the first reconcile run after upgrading. Set the cadence
+  with the store's `:slow_pass_interval` (seconds, default `86_400`, or
+  `:never`), or ask for a pass with `slow_pass: true` in the job's args or
+  `BrandoShopify.Sync.slow_pass/1`. A pass removes nothing if a page of the
+  listing fails, spares rows synced while it ran, and refuses a listing with no
+  products while the catalog has some
+  (`BrandoShopify.Sync.sweep_deleted(store: ..., allow_empty: true)` overrides
+  that). It is recorded in `shopify_sync_runs` as a `:reconcile` run in the new
+  `:slow_pass` phase, so no migration is needed. `BrandoShopify.Sync.SlowPass`
+  is where further whole-catalog checks go.
+- Fix `Workers.Reconcile` being skipped for an hour after any run. Its
+  uniqueness counted completed jobs, as Oban's default `states` do, so a run
+  inserted within the hour of another was folded into the one that had already
+  finished. "Fetch changes" in the admin did nothing after a recent run, and a
+  `*/15` crontab entry ran about once an hour. It now dedupes against unfinished
+  jobs only, so the scheduled job runs as often as its crontab says: with the
+  documented entry, four times as often as before.
+- `mix brando_shopify.gen.admin`: "Fetch changes" asks for a slow pass, so the
+  catalogue matches Shopify afterwards, and the run list names the pass "Check
+  against Shopify" and always lists it. In screens generated earlier, change
+  `fetch_changes/0` in `Shopify.Catalogue` to enqueue
+  `%{store: @store, slow_pass: true}`; until then a pass shows as "Fetch
+  changes" there, and only when it removed something or failed.
+- `BrandoShopify.Sync.last_completed_at/1` ignores slow passes: it is where
+  reconciliation resumes from, and a pass fetches no changes.
 - Add `BrandoShopify.Settings`: a store's launch state and its partner
   collections, saved in `shopify_settings` so an administrator changes them
   without a deploy. Make it the store's `:visibility` source with

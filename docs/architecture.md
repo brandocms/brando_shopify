@@ -65,7 +65,7 @@ as a single global value.
 
 ## Synchronization
 
-There are three complementary paths:
+There are four complementary paths:
 
 1. Initial/full import uses two sequential Admin Bulk Operations: one for the
    five-connection product graph and one for inventory items/levels. Their JSONL
@@ -77,6 +77,27 @@ There are three complementary paths:
 3. Reconciliation queries product IDs changed since the last completed run and
    re-fetches each complete product. This repairs delayed, missed, duplicated,
    or out-of-order delivery.
+4. The slow pass, made by the reconciliation job about once a day, checks the
+   catalog as a whole for what a list of changes cannot show. Today that is one
+   check: the ID of every product and collection in the store is listed, and
+   local rows whose ID is gone are tombstoned. A deleted product is in no list
+   of changes, so without this a lost `products/delete` webhook leaves it in
+   the catalog for good.
+
+The slow pass is `BrandoShopify.Sync.SlowPass`, and `checks/0` there is where
+another whole-catalog check goes. When the last pass ran is read from
+`shopify_sync_runs`, where a pass is a `:reconcile` run in the `:slow_pass`
+phase; it is not a kind of its own because host applications' generated admin
+screens match on the kind.
+
+Tombstoning from an absence is the one place where sync can destroy data on
+Shopify's say-so without Shopify having said it, so absence has to be proven.
+The ID listing is all-or-nothing: an error, a throttled page, or a page that
+does not state whether more follows discards the whole listing. A row synced
+after the listing began is spared, because a product created mid-listing may
+not be in it. And a listing with no products at all is refused while the
+catalog has some (`allow_empty: true` overrides it): the response cannot tell
+an emptied store from the wrong one, and the two mistakes do not cost the same.
 
 Product updates are transactionally upserted. Missing variants, inventory
 items/levels, and contextual variants are tombstoned. Collection memberships
@@ -92,7 +113,7 @@ Full bulk imports hydrate the same contexts before the run is marked complete.
 Inventory-level and inventory-item webhooks enqueue a sync of the owning
 product. This deliberately re-fetches current Admin and contextual state instead
 of trusting a partial webhook body. Product reconciliation remains the repair
-path for missed signals.
+path for missed signals, and the slow pass for missed deletions.
 
 `synced_at` is the local freshness watermark. `Catalog.fresh?/2` and
 `Catalog.stale?/2` make page-level freshness policies explicit. A local

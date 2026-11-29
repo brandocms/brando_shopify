@@ -26,6 +26,12 @@ defmodule BrandoShopify.Config do
       visibility: {MyApp.Shop, :visibility, []}
 
   See `BrandoShopify.Plug.Visibility` for enforcement.
+
+  `:slow_pass_interval` is how many seconds pass between two slow passes: the
+  checks `BrandoShopify.Workers.Reconcile` makes against the whole catalog
+  rather than against what changed, such as looking for products deleted in
+  Shopify. It defaults to a day. `:never` leaves them to an explicit
+  `BrandoShopify.Sync.slow_pass/1`. See `BrandoShopify.Sync.SlowPass`.
   """
 
   require Logger
@@ -33,6 +39,7 @@ defmodule BrandoShopify.Config do
   @default_version "2026-07"
   @token_types [:private, :public, :none]
   @visibility_states [:off, :preview, :live]
+  @default_slow_pass_interval 86_400
   @domain_regex ~r/^(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}$/i
   @config_keys [
     :shop_domain,
@@ -49,7 +56,8 @@ defmodule BrandoShopify.Config do
     :req_options,
     :catalog_contexts,
     :policies,
-    :visibility
+    :visibility,
+    :slow_pass_interval
   ]
   @context_keys [:key, :country, :language, :sync_selling_plans]
 
@@ -89,7 +97,8 @@ defmodule BrandoShopify.Config do
           req_options: keyword(),
           catalog_contexts: [catalog_context()],
           policies: policies(),
-          visibility: visibility_source()
+          visibility: visibility_source(),
+          slow_pass_interval: pos_integer() | :never
         }
 
   @typedoc """
@@ -134,7 +143,8 @@ defmodule BrandoShopify.Config do
             req_options: [],
             catalog_contexts: [],
             policies: %{path: "/policies", locales: %{}, slugs: %{}},
-            visibility: :live
+            visibility: :live,
+            slow_pass_interval: @default_slow_pass_interval
 
   @doc "Loads a named store from `config :brando_shopify, :stores`."
   @spec fetch(atom() | String.t()) :: {:ok, t()} | {:error, term()}
@@ -189,7 +199,8 @@ defmodule BrandoShopify.Config do
       req_options: value_or(values.req_options, []),
       catalog_contexts: normalize_catalog_contexts(value_or(values.catalog_contexts, [])),
       policies: normalize_policies(values.policies),
-      visibility: value_or(values.visibility, :live)
+      visibility: value_or(values.visibility, :live),
+      slow_pass_interval: value_or(values.slow_pass_interval, @default_slow_pass_interval)
     }
 
     validate(config)
@@ -260,7 +271,8 @@ defmodule BrandoShopify.Config do
          :ok <- validate_http(config),
          :ok <- validate_catalog_contexts(config),
          :ok <- validate_policies(config),
-         :ok <- validate_visibility(config) do
+         :ok <- validate_visibility(config),
+         :ok <- validate_slow_pass_interval(config) do
       {:ok, config}
     end
   end
@@ -323,6 +335,15 @@ defmodule BrandoShopify.Config do
        do: :ok
 
   defp validate_visibility(%{visibility: state}), do: {:error, {:invalid_visibility, state}}
+
+  defp validate_slow_pass_interval(%{slow_pass_interval: :never}), do: :ok
+
+  defp validate_slow_pass_interval(%{slow_pass_interval: seconds})
+       when is_integer(seconds) and seconds > 0,
+       do: :ok
+
+  defp validate_slow_pass_interval(%{slow_pass_interval: interval}),
+    do: {:error, {:invalid_slow_pass_interval, interval}}
 
   defp fetch_store(stores, name) when is_list(stores) do
     if(is_atom(name), do: Keyword.get(stores, name), else: nil) ||

@@ -61,11 +61,15 @@ defmodule <%= @admin_module %>.Shopify.Catalogue do
   The most recent sync runs, newest first — leaving out the change fetches that
   completed with nothing to fetch. The scheduled one runs every quarter of an
   hour, and listing each would bury the runs that did something within a day.
+  The check against Shopify is a `:reconcile` run too, in the `:slow_pass`
+  phase; it runs about once a day and is always listed.
   """
   def list_runs(limit \\ 20) do
     from(r in Run,
       where: r.store == ^@store,
-      where: not (r.kind == :reconcile and r.status == :completed and r.object_count == 0),
+      where:
+        not (r.kind == :reconcile and r.phase == :products and r.status == :completed and
+               r.object_count == 0),
       order_by: [desc: r.inserted_at],
       limit: ^limit
     )
@@ -77,10 +81,12 @@ defmodule <%= @admin_module %>.Shopify.Catalogue do
 
   @doc """
   Re-fetches everything Shopify reports as changed since the last completed
-  sync. Needs no webhook, so it is the one to use outside production.
+  sync, then checks the whole catalogue against Shopify and removes what was
+  deleted there (`slow_pass: true`; the scheduled job does that only about once
+  a day). Needs no webhook, so it is the one to use outside production.
   """
   def fetch_changes do
-    %{store: @store}
+    %{store: @store, slow_pass: true}
     |> BrandoShopify.Workers.Reconcile.new()
     |> then(&Oban.insert(config().oban_name || Oban, &1))
   end

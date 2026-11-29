@@ -15,7 +15,9 @@ The package targets Shopify's stable `2026-07` GraphQL APIs and includes:
   views, media, collections, SEO, metafields, and location inventory;
 - Admin GraphQL pagination and streamed bulk imports;
 - HMAC-verified, idempotent webhooks backed by Oban;
-- scheduled reconciliation to repair missed or out-of-order webhooks;
+- scheduled reconciliation to repair missed or out-of-order webhooks, with a
+  daily check that removes what was deleted in Shopify without the delete
+  webhook arriving;
 - background Storefront GraphQL projection sync for configured contexts and
   optional selling plans;
 - a server-side Cart API that keeps Shopify's secret cart ID out of browser code;
@@ -167,7 +169,9 @@ webhook would overwrite an edit, so each row links to the Shopify admin. The
 task prints the router and menu lines to add.
 
 A full import completes through Shopify's `bulk_operations/finish` webhook, so
-on a machine Shopify cannot reach, use "Fetch changes" instead.
+on a machine Shopify cannot reach, use "Fetch changes" instead. It re-fetches
+what changed and then compares the catalogue with Shopify's, so products and
+collections deleted there are removed here too. Neither step needs a webhook.
 
 It also generates a settings screen. The store's launch state and its partner
 collections are saved in `shopify_settings` (`BrandoShopify.Settings`), so
@@ -210,6 +214,45 @@ cron_jobs:` stops being read, because Brando appended it through
 `extra_oban_cron_jobs/0` and that call goes with the default. Anything scheduled
 there — including `BrandoShopify.Workers.Reconcile` — has to move into the
 crontab you now own.
+
+### What the reconcile job does
+
+`BrandoShopify.Workers.Reconcile` is the one job to schedule. Every run
+re-fetches the products Shopify reports as changed since the last one. About
+once a day the same job also makes a *slow pass* over the whole catalog, so
+there is no second crontab entry to add. The pass lists the ID of every product
+and collection in the store and tombstones the local rows that are no longer
+there. A product deleted in Shopify is in no list of changes, so this is the
+only thing that removes it when the `products/delete` webhook was lost, or went
+to another machine, as it does for a development copy of a production store.
+
+The pass is cautious, because a wrong one empties a shop. A listing that fails
+or is cut short part-way removes nothing. A product synced while the pass was
+running is left alone. And a listing with no products at all, for a catalog that
+has some, is refused and recorded as a failed run: that is far more often the
+wrong store or token than a store someone emptied. If the store really is
+empty, say so:
+
+```elixir
+BrandoShopify.Sync.sweep_deleted(store: :default, allow_empty: true)
+```
+
+Set how often with `:slow_pass_interval` on the store, in seconds, or `:never`
+to leave it to you:
+
+```elixir
+config :brando_shopify,
+  stores: [
+    default: [
+      # ...
+      slow_pass_interval: 6 * 60 * 60
+    ]
+  ]
+```
+
+To make one now, whenever the last was, enqueue the job with `slow_pass: true`
+(the generated admin's "Fetch changes" does) or call
+`BrandoShopify.Sync.slow_pass(store: :default)`.
 
 Mount the webhook receiver in the endpoint **before** `Plug.Parsers`:
 

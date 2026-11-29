@@ -72,6 +72,16 @@ defmodule Mix.Tasks.BrandoShopify.Gen.AdminTest do
              "use Gettext, backend: AdminDemoAdmin.Gettext"
   end
 
+  test "fetching changes asks for the slow pass, and the run list can name one" do
+    generate([])
+
+    assert read("lib/admin_demo_admin/shopify/catalogue.ex") =~
+             "%{store: @store, slow_pass: true}"
+
+    assert read("lib/admin_demo_admin/live/shopify/sync_live.ex") =~
+             "defp kind_label(%{kind: :reconcile, phase: :slow_pass})"
+  end
+
   test "HEEx comments survive EEx" do
     generate([])
 

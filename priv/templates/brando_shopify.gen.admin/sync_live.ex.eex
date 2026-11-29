@@ -4,7 +4,8 @@ defmodule <%= @admin_module %>.Shopify.SyncLive do
   two ways to start one.
 
   * **Fetch changes** re-fetches what Shopify reports as changed since the last
-    completed sync. It needs nothing from Shopify's side, so it works anywhere.
+    completed sync, then removes what was deleted in Shopify. It needs nothing
+    from Shopify's side, so it works anywhere.
   * **Full import** runs two Shopify bulk operations. Shopify reports each done
     with the `bulk_operations/finish` webhook, so a full import only completes
     where Shopify can reach this site — not on a development machine.
@@ -180,6 +181,7 @@ defmodule <%= @admin_module %>.Shopify.SyncLive do
   defp kind_label(%{kind: :full, phase: phase}),
     do: gettext("Full import (%{phase})", phase: phase_label(phase))
 
+  defp kind_label(%{kind: :reconcile, phase: :slow_pass}), do: gettext("Check against Shopify")
   defp kind_label(%{kind: :reconcile}), do: gettext("Fetch changes")
   defp kind_label(%{kind: :product}), do: gettext("Product")
   defp kind_label(%{kind: :collection}), do: gettext("Collection")

@@ -16,7 +16,14 @@ defmodule BrandoShopify.Error do
   ]
 
   @type t :: %__MODULE__{
-          kind: :configuration | :transport | :http | :graphql | :user | :invalid_response,
+          kind:
+            :configuration
+            | :transport
+            | :http
+            | :graphql
+            | :user
+            | :invalid_response
+            | :refused,
           message: String.t(),
           status: non_neg_integer() | nil,
           request_id: String.t() | nil,

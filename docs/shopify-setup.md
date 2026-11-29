@@ -186,7 +186,7 @@ All three are required for a full sync; none is optional.
 
 | Scope | Covers | Used by |
 |---|---|---|
-| `read_products` | `Product`, `ProductVariant`, product media and metafields, `Collection` | the product bulk query, `sync_product/1`, `reconcile/2`, collection webhooks |
+| `read_products` | `Product`, `ProductVariant`, product media and metafields, `Collection` | the product bulk query, `sync_product/1`, `reconcile/2`, the slow pass's product and collection ID listings, collection webhooks |
 | `read_inventory` | `InventoryItem`, `InventoryLevel` | the inventory bulk query, `inventory_levels/*` and `inventory_items/*` webhooks |
 | `read_locations` | `Location.name` | `bulk_inventory_query` and `@variant_fields`, both of which select it |
 
@@ -553,6 +553,65 @@ the Oban section of the README before writing it.
 The default worker uses the most recent completed full sync or the previous 24
 hours. Large catalogs may prefer an explicit cursor/checkpoint table and a
 longer cadence.
+
+### The slow pass
+
+"Changed since the last run" cannot show what was deleted: a deleted product is
+in no list of changes, and only the `products/delete` webhook says it is gone.
+So about once a day the same job also makes a slow pass. It pages through the ID
+of every product and every collection in the store (250 a request, IDs only)
+and tombstones the local rows whose ID is not there, the way the delete webhooks
+would have. There is nothing more to schedule: the job checks on each run
+whether the store's last completed pass began more than `:slow_pass_interval`
+ago, and that time is kept in `shopify_sync_runs`, so it survives restarts and
+deploys. A store's first pass runs on its first reconcile run after upgrading.
+
+```elixir
+config :brando_shopify,
+  stores: [
+    default: [
+      # ...
+      # Seconds between passes. The default is 86_400, a day. :never turns the
+      # scheduled pass off.
+      slow_pass_interval: 86_400
+    ]
+  ]
+```
+
+A job with `slow_pass: true` in its args makes a pass whenever the last one was.
+Use it for a run a person starts, or to pin the pass to an hour of your own:
+
+```elixir
+{"0 3 * * *", BrandoShopify.Workers.Reconcile,
+ args: %{store: "default", slow_pass: true}}
+```
+
+`BrandoShopify.Sync.slow_pass(store: :default)` does the same from `iex`.
+
+The pass would rather do nothing than tombstone something that exists:
+
+- Both listings are read to the end before any row is touched. A failed page, a
+  throttled page, or a page that does not say whether more follows ends the
+  pass with nothing tombstoned. The job fails and Oban retries it.
+- A row synced after the pass began is spared. A product created while the
+  listing was being read can be missing from it.
+- A listing with **no products**, for a catalog that has some, is refused. The
+  pass is recorded as failed, with the reason, and stays due, so it shows as a
+  failed run each time until someone looks. Nothing in the response tells a
+  store that was emptied from credentials pointing at the wrong store, and a
+  refusal only leaves stale rows behind. If the store really is empty:
+
+  ```elixir
+  BrandoShopify.Sync.sweep_deleted(store: :default, allow_empty: true)
+  ```
+
+A pass is recorded in `shopify_sync_runs` as a `:reconcile` run with phase
+`:slow_pass`; `object_count` is the number of rows it tombstoned.
+
+This is the one repair for deletions that works on a machine Shopify's webhooks
+do not reach, such as a development copy of a production store. A full import
+also removes what is gone, but it only finishes through the
+`bulk_operations/finish` webhook.
 
 ## 10. Validate before production
 

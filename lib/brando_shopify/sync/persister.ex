@@ -307,6 +307,66 @@ defmodule BrandoShopify.Sync.Persister do
   end
 
   @doc """
+  Lists the live rows of `schema` (`Product` or `Collection`) that a complete
+  listing of the store's IDs does not contain.
+
+  A row synced at or after `cutoff`, the moment the listing began, is left out:
+  it may have been created in Shopify after the listing passed its place.
+  """
+  def unlisted(repo, store, schema, listed_ids, cutoff) do
+    listed = MapSet.new(listed_ids)
+
+    # Compared here rather than with `not in`: the listing is every ID in the
+    # store, which is a lot to send as a parameter and to scan once per row.
+    candidates =
+      from(row in schema,
+        where:
+          row.store == ^to_string(store) and is_nil(row.deleted_at) and row.synced_at < ^cutoff,
+        select: row.shopify_id
+      )
+      |> repo.all()
+
+    Enum.reject(candidates, &MapSet.member?(listed, &1))
+  end
+
+  @doc """
+  Tombstones the products and collections `unlisted/5` found, as
+  `delete_product/3` and `delete_collection/3` do, all of them or none.
+
+  Each row is locked and checked against `cutoff` once more before it goes, so
+  a sync that reached one in the meantime wins.
+  """
+  def tombstone_unlisted(
+        repo,
+        store,
+        %{products: product_ids, collections: collection_ids},
+        cutoff
+      ) do
+    repo.transaction(fn ->
+      products = lock_unsynced(repo, store, Product, product_ids, cutoff)
+      Enum.each(products, &({:ok, _} = delete_product(repo, store, &1)))
+
+      collections = lock_unsynced(repo, store, Collection, collection_ids, cutoff)
+      Enum.each(collections, &({:ok, _} = delete_collection(repo, store, &1)))
+
+      %{products: length(products), collections: length(collections)}
+    end)
+  end
+
+  defp lock_unsynced(_repo, _store, _schema, [], _cutoff), do: []
+
+  defp lock_unsynced(repo, store, schema, shopify_ids, cutoff) do
+    from(row in schema,
+      where:
+        row.store == ^to_string(store) and row.shopify_id in ^shopify_ids and
+          is_nil(row.deleted_at) and row.synced_at < ^cutoff,
+      select: row.shopify_id,
+      lock: "FOR UPDATE"
+    )
+    |> repo.all()
+  end
+
+  @doc """
   Tombstones active products absent from a completed full export.
 
   Every imported product receives a `synced_at` later than the run start.

@@ -1,5 +1,12 @@
 defmodule BrandoShopify.Sync.Run do
-  @moduledoc "Tracks full imports and reconciliation runs."
+  @moduledoc """
+  Tracks full imports and reconciliation runs.
+
+  A slow pass (`BrandoShopify.Sync.SlowPass`) is recorded as a `:reconcile` run
+  in the `:slow_pass` phase rather than as a kind of its own. Host applications
+  match on `kind` in the admin screens generated for them, and a kind they have
+  no clause for would crash the screen that lists the runs.
+  """
 
   use Ecto.Schema
 
@@ -9,7 +16,7 @@ defmodule BrandoShopify.Sync.Run do
   schema "shopify_sync_runs" do
     field(:store, :string)
     field(:kind, Ecto.Enum, values: [:full, :reconcile, :product, :collection])
-    field(:phase, Ecto.Enum, values: [:products, :inventory], default: :products)
+    field(:phase, Ecto.Enum, values: [:products, :inventory, :slow_pass], default: :products)
 
     field(:status, Ecto.Enum,
       values: [:pending, :running, :completed, :failed, :cancelled],
