@@ -96,7 +96,9 @@ true as the SQL, and a mistake there empties a shop. Those tests are tagged
 - `test/brando_shopify/sync/sweep_test.exs`: the ID sweep and its safety rules;
 - `test/brando_shopify/sync/slow_pass_test.exs`: the recorded pass and when the
   next is due;
-- `test/brando_shopify/workers/reconcile_test.exs`: the reconcile worker.
+- `test/brando_shopify/sync/full_import_test.exs`: tombstoning after both bulk
+  phases;
+- `test/brando_shopify/workers/`: the reconcile and bulk workers.
 
 `test/support/database.exs` creates the database and migrates it with the
 migrations `mix brando_shopify.install` copies into a host, so those run for

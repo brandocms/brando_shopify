@@ -60,6 +60,27 @@ defmodule BrandoShopify.Sync.Sweep do
     end
   end
 
+  @doc """
+  Sweeps the collections only.
+
+  A full import finishes with this. Its product export says which products are
+  gone, but lists a collection only under the products in it, so an empty
+  collection looks exactly like a deleted one there.
+  """
+  @spec collections(Config.t()) :: {:ok, counts()} | {:error, Error.t() | term()}
+  def collections(%Config{} = config) do
+    repo = Config.repo!(config)
+    started_at = DateTime.utc_now()
+
+    with {:ok, collection_ids} <- Admin.all_collection_ids(config: config) do
+      collections =
+        Persister.unlisted(repo, config.name, Collection, collection_ids, started_at)
+
+      unlisted = %{products: [], collections: collections}
+      Persister.tombstone_unlisted(repo, config.name, unlisted, started_at)
+    end
+  end
+
   defp refuse_emptying(config, [], [_ | _] = unlisted, opts) do
     if opts[:allow_empty] == true do
       :ok

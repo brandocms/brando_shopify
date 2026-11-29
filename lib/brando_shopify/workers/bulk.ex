@@ -19,6 +19,10 @@ defmodule BrandoShopify.Workers.Bulk do
       when status in ["FAILED", "CANCELED", "EXPIRED"] ->
         {:discard, error}
 
+      # A refusal is a decision, and asking again gets the same one.
+      {:error, %BrandoShopify.Error{kind: :refused} = error} ->
+        {:discard, error}
+
       result ->
         result
     end

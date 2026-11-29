@@ -159,6 +159,7 @@ defmodule BrandoShopify.Sync do
 
   defp complete_bulk_phase(repo, config, %Run{phase: :products} = run, operation) do
     with {:ok, result} <- import_completed_products(repo, config, operation),
+         :ok <- refuse_empty_export(repo, config, run, result),
          {:ok, inventory_operation} <- Admin.start_bulk_inventory(config: config) do
       run
       |> Run.changeset(%{
@@ -179,6 +180,7 @@ defmodule BrandoShopify.Sync do
            Persister.tombstone_inventory_synced_before(repo, config.name, run.updated_at),
          {:ok, _product_tombstones} <-
            Persister.tombstone_products_synced_before(repo, config.name, run.started_at),
+         {:ok, _collection_tombstones} <- Sweep.collections(config),
          :ok <- sync_contexts_since(repo, config, run.started_at) do
       run
       |> Run.changeset(%{
@@ -299,6 +301,29 @@ defmodule BrandoShopify.Sync do
        details: operation
      }}
   end
+
+  # The products missing from a full export are tombstoned once the import is
+  # done. An export with nothing in it would tombstone them all, and it is
+  # refused for the reason `BrandoShopify.Sync.Sweep` refuses an empty listing.
+  defp refuse_empty_export(repo, config, run, %{products: 0}) do
+    case Persister.unlisted(repo, config.name, Product, [], run.started_at) do
+      [] ->
+        :ok
+
+      products ->
+        {:error,
+         %Error{
+           kind: :refused,
+           message:
+             "Shopify's product export for #{config.shop_domain} is empty, and the catalog " <>
+               "holds #{length(products)}. Nothing was tombstoned. If the store really is " <>
+               "empty, run BrandoShopify.Sync.sweep_deleted(store: #{inspect(config.name)}, " <>
+               "allow_empty: true)."
+         }}
+    end
+  end
+
+  defp refuse_empty_export(_repo, _config, _run, _result), do: :ok
 
   defp import_completed_inventory(repo, config, %{"status" => "COMPLETED", "url" => url})
        when is_binary(url) do

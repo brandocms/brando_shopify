@@ -19,6 +19,9 @@
   that). It is recorded in `shopify_sync_runs` as a `:reconcile` run in the new
   `:slow_pass` phase, so no migration is needed. `BrandoShopify.Sync.SlowPass`
   is where further whole-catalog checks go.
+- A full import also tombstones collections deleted in Shopify, by the same ID
+  listing, and fails rather than tombstoning the whole catalog when Shopify's
+  product export comes back empty.
 - Fix `Workers.Reconcile` being skipped for an hour after any run. Its
   uniqueness counted completed jobs, as Oban's default `states` do, so a run
   inserted within the hour of another was folded into the one that had already

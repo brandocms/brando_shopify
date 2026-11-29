@@ -269,4 +269,19 @@ defmodule BrandoShopify.Sync.SweepTest do
     assert live_ids(Product) == [product_gid(1)]
     assert live_ids(Collection) == [collection_gid(10)]
   end
+
+  describe "collections/1" do
+    test "sweeps the collections and leaves the products alone", %{config: config} do
+      sync_product!(config, 1, collections: [10])
+      sync_product!(config, 2, collections: [11])
+      age_catalog!()
+
+      ShopifyStub.serve_listings([], [collection_gid(10)])
+
+      assert Sweep.collections(config) == {:ok, %{products: 0, collections: 1}}
+      assert live_ids(Product) == [product_gid(1), product_gid(2)]
+      assert live_ids(Collection) == [collection_gid(10)]
+      assert ShopifyStub.operations() == ["BrandoShopifyCollectionIds"]
+    end
+  end
 end

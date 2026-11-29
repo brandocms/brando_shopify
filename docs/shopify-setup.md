@@ -524,6 +524,14 @@ inventory finish webhook, the worker stores items/levels, hydrates configured
 Storefront contexts, tombstones resources absent from the completed export, and
 marks the run complete.
 
+A product missing from the export is tombstoned with its variants, contexts and
+inventory, unless a webhook synced it after the import began. Collections are
+checked against a listing of the store's collection IDs instead: the export
+names a collection only under the products in it, so a collection with no
+products would look deleted. An export with no products at all, into a catalog
+that has some, fails the run rather than tombstoning the catalog; see the slow
+pass below for why, and for what to do if the store really is empty.
+
 For a small development store, individual products can be synchronized directly:
 
 ```elixir

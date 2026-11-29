@@ -98,6 +98,10 @@ after the listing began is spared, because a product created mid-listing may
 not be in it. And a listing with no products at all is refused while the
 catalog has some (`allow_empty: true` overrides it): the response cannot tell
 an emptied store from the wrong one, and the two mistakes do not cost the same.
+A full import applies the same rules to its export. It tombstones products by
+`synced_at`, sparing those a webhook synced after the import began, refuses an
+empty export, and checks collections against the ID listing rather than the
+export, which names a collection only under its products.
 
 Product updates are transactionally upserted. Missing variants, inventory
 items/levels, and contextual variants are tombstoned. Collection memberships
