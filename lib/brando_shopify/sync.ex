@@ -23,6 +23,9 @@ defmodule BrandoShopify.Sync do
   "Published" means the Storefront API returns the product in its default
   context or in any configured catalog context. Only a `null` it answered for
   the product counts as "not published"; an error leaves the flag as it was.
+
+  A store whose `storefront_token_type` is `:none` has no Storefront credential
+  to ask with. Nothing is asked, and its products stay unchecked and shown.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -46,6 +49,10 @@ defmodule BrandoShopify.Sync do
 
   # Shopify's cap on `nodes(ids:)`.
   @publication_batch_size 250
+
+  # How long after a product is first found unpublished it is asked about once
+  # more. See `recheck_unpublished/3`.
+  @publication_recheck_delay 300
 
   @typedoc "What `refresh_storefront_publication/1` found, across every batch."
   @type publication_summary :: %{
@@ -87,6 +94,9 @@ defmodule BrandoShopify.Sync do
 
   defp storefront_published?(_product, true, _config, _opts), do: {:ok, true}
 
+  defp storefront_published?(_product, false, %{storefront_token_type: :none}, _opts),
+    do: {:ok, :unknown}
+
   defp storefront_published?(product, false, config, opts) do
     request = [config: config, req_options: opts[:req_options] || []]
 
@@ -94,6 +104,8 @@ defmodule BrandoShopify.Sync do
       {:ok, MapSet.member?(published, product.shopify_id)}
     end
   end
+
+  defp record_storefront_publication(_repo, _config, product, :unknown), do: {:ok, product}
 
   defp record_storefront_publication(repo, config, product, published?) do
     now = DateTime.utc_now()
@@ -108,10 +120,30 @@ defmodule BrandoShopify.Sync do
              published,
              unpublished,
              now
-           ) do
+           ),
+         :ok <- recheck_unpublished(config, product, published?) do
       {:ok, %{product | on_storefront: published?, storefront_checked_at: now}}
     end
   end
+
+  # A product webhook can arrive before the Storefront API has caught up with
+  # the publish that caused it, and the answer is then a `null` that is true
+  # for a few seconds. Hidden, the product would stay hidden until the next
+  # slow pass, so the first "not published" for a product queues one more look.
+  # Only the first: `product` still carries the flag as it was before this
+  # sync, and a product already recorded as unpublished queues nothing.
+  defp recheck_unpublished(config, %Product{on_storefront: was} = product, false)
+       when was != false do
+    if can_queue?(config) do
+      %{store: to_string(config.name), action: "recheck", product_id: product.shopify_id}
+      |> ProductWorker.new(schedule_in: @publication_recheck_delay)
+      |> then(&Oban.insert(config.oban_name, &1))
+    end
+
+    :ok
+  end
+
+  defp recheck_unpublished(_config, _product, _published?), do: :ok
 
   @doc "Re-syncs the product owning a legacy Shopify inventory item ID."
   def sync_inventory_item(inventory_item_id, opts \\ []) do
@@ -320,14 +352,22 @@ defmodule BrandoShopify.Sync do
       {:ok, %{checked: 120, published: 117, unpublished: 3, changed: 1}}
 
   `changed` counts the products whose recorded flag differs from what it was,
-  a first check included. `{:error, error}` carries the `BrandoShopify.Error`
+  a first check included. A store with `storefront_token_type: :none` has
+  nothing to ask with, so nothing is checked and every count is 0.
+  `{:error, error}` carries the `BrandoShopify.Error`
   of the failed request, or the reason a write or a queued sync was refused.
   """
   @spec refresh_storefront_publication(keyword()) ::
           {:ok, publication_summary()} | {:error, Error.t() | term()}
   def refresh_storefront_publication(opts \\ []) do
     config = opts[:config] || Config.fetch!(opts[:store] || :default)
+    refresh_storefront_publication(config, opts)
+  end
 
+  defp refresh_storefront_publication(%{storefront_token_type: :none}, _opts),
+    do: {:ok, %{checked: 0, published: 0, unpublished: 0, changed: 0}}
+
+  defp refresh_storefront_publication(config, opts) do
     job = %{
       config: config,
       repo: Config.repo!(config),

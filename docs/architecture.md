@@ -172,7 +172,14 @@ to its data, and a response whose nodes do not line up with the IDs asked for
 are all errors, and an error writes nothing: the flag stays as it was. Both
 `sync_product/2` and a full import therefore depend on the Storefront API even
 in a store with no catalog contexts, and fail and retry while it is
-unreachable.
+unreachable. The exception is a store whose `storefront_token_type` is `:none`:
+it has nothing to ask with, so nothing is asked and its products stay unchecked.
+
+A product webhook can arrive before the Storefront API has caught up with the
+publish that caused it. The first time `sync_product/2` finds a product not
+published, it therefore queues one more sync of it five minutes later
+(`Workers.Product`, action `recheck`), so a `null` that was only true for a few
+seconds does not hide the product until the next slow pass.
 
 `synced_at` is the local freshness watermark. `Catalog.fresh?/2` and
 `Catalog.stale?/2` make page-level freshness policies explicit. A local

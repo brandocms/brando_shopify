@@ -70,7 +70,10 @@
 
   `Sync.sync_product/2` and a full import now make a Storefront request even in
   a store with no `catalog_contexts`, and fail and retry while the Storefront
-  API is unreachable.
+  API is unreachable. A store with `storefront_token_type: :none` is not asked:
+  its products stay unchecked and listed. The first time a product sync finds a
+  product not published it queues one more sync of it five minutes later, in
+  case the webhook outran the Storefront API.
 - Remove products and collections that were deleted in Shopify without the
   delete webhook arriving. Reconciliation asks for what changed, and a deleted
   product is in no such list, so a lost `products/delete` left it in the
@@ -85,7 +88,8 @@
   listing fails, spares rows synced while it ran, and refuses a listing with no
   products while the catalog has some
   (`BrandoShopify.Sync.sweep_deleted(store: ..., allow_empty: true)` overrides
-  that). It is recorded in `shopify_sync_runs` as a `:reconcile` run in the new
+  that). After a failed pass the next scheduled one waits an hour, and a
+  refused pass cancels the job instead of retrying it. It is recorded in `shopify_sync_runs` as a `:reconcile` run in the new
   `:slow_pass` phase, so no migration is needed. `BrandoShopify.Sync.SlowPass`
   is where further whole-catalog checks go; the Storefront publication check
   above is its second.

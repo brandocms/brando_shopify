@@ -49,7 +49,8 @@ defmodule BrandoShopify.DataCase do
           [
             shop_domain: "demo.myshopify.com",
             admin_access_token: "admin-token",
-            storefront_token_type: :none,
+            storefront_token_type: :private,
+            storefront_access_token: "storefront-token",
             repo: TestRepo,
             http: ShopifyStub
           ],

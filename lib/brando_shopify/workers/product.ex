@@ -17,9 +17,12 @@ defmodule BrandoShopify.Workers.Product do
   alias BrandoShopify.Sync
 
   @impl Oban.Worker
+  # "recheck" is a sync like any other. It is an action of its own so that it
+  # is not folded into the sync that queued it, which is still running then.
   def perform(%Oban.Job{
-        args: %{"action" => "sync", "product_id" => product_id, "store" => store}
-      }) do
+        args: %{"action" => action, "product_id" => product_id, "store" => store}
+      })
+      when action in ["sync", "recheck"] do
     Sync.sync_product(product_id, store: store)
   end
 

@@ -284,7 +284,8 @@ query { currentAppInstallation { accessScopes { handle } } }
 Only needed when `storefront_token_type` is not `:none`. With `:none` the
 package runs Admin-sync only, which is a reasonable way to bring a store up in
 two steps — the catalogue lands in Postgres and listing pages work before any
-Storefront credential exists.
+Storefront credential exists. Without one, sync cannot ask whether the sales
+channel publishes a product, so every product stays unchecked and is listed.
 
 **The private token does not come from the Dev Dashboard.** The path is:
 
@@ -603,12 +604,14 @@ The pass would rather do nothing than tombstone something that exists:
 
 - Both listings are read to the end before any row is touched. A failed page, a
   throttled page, or a page that does not say whether more follows ends the
-  pass with nothing tombstoned. The job fails and Oban retries it.
+  pass with nothing tombstoned. The job fails; Oban's retry fetches changes
+  only, and the next pass is tried an hour later.
 - A row synced after the pass began is spared. A product created while the
   listing was being read can be missing from it.
 - A listing with **no products**, for a catalog that has some, is refused. The
-  pass is recorded as failed, with the reason, and stays due, so it shows as a
-  failed run each time until someone looks. Nothing in the response tells a
+  pass is recorded as failed, with the reason, and the job is cancelled rather
+  than retried. The next pass is tried an hour later, so it shows as a failed
+  run about hourly until someone looks. Nothing in the response tells a
   store that was emptied from credentials pointing at the wrong store, and a
   refusal only leaves stale rows behind. If the store really is empty:
 

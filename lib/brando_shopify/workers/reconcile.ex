@@ -14,6 +14,10 @@ defmodule BrandoShopify.Workers.Reconcile do
       Someone who asks for the changes expects the catalog to match Shopify
       afterwards.
 
+  A slow pass that fails fails the job, and the retry only fetches changes: the
+  next scheduled pass waits an hour. A pass that was refused, as an empty
+  product listing is, cancels the job instead.
+
   Args: `store` (required), `since` (an ISO 8601 time to fetch changes from,
   instead of the last completed sync) and `slow_pass`.
   """
@@ -31,6 +35,7 @@ defmodule BrandoShopify.Workers.Reconcile do
     max_attempts: 5,
     unique: [period: 3_600, keys: [:store, :slow_pass], states: :incomplete]
 
+  alias BrandoShopify.Error
   alias BrandoShopify.Sync
 
   @impl Oban.Worker
@@ -50,6 +55,12 @@ defmodule BrandoShopify.Workers.Reconcile do
         do: Sync.slow_pass(store: store),
         else: {:ok, :not_due}
 
-    with {:ok, _changed} <- changes, {:ok, _checked} <- slow_pass, do: changes
+    with {:ok, _changed} <- changes, {:ok, _checked} <- slow_pass do
+      changes
+    else
+      # A refusal is a decision, and asking again gets the same one.
+      {:error, %Error{kind: :refused} = error} -> {:cancel, error}
+      error -> error
+    end
   end
 end

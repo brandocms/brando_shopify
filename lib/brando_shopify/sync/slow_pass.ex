@@ -26,8 +26,13 @@ defmodule BrandoShopify.Sync.SlowPass do
 
   Every check runs, whatever the others returned, so one that keeps failing
   does not starve the rest. The pass is recorded as completed only when all of
-  them succeeded; otherwise it is recorded as failed, stays due, and the first
-  error is returned.
+  them succeeded; otherwise it is recorded as failed and the first error is
+  returned. A check that raises has failed like one that returned an error.
+
+  After a failed pass the next scheduled one waits an hour, or the store's
+  interval if that is shorter. A pass lists the whole catalog, and one that
+  fails for a standing reason, such as a refused listing, would otherwise do
+  that again on every retry of every run.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -37,6 +42,9 @@ defmodule BrandoShopify.Sync.SlowPass do
   alias BrandoShopify.Sync
   alias BrandoShopify.Sync.Run
   alias BrandoShopify.Sync.Sweep
+
+  # How long a failed pass keeps the next scheduled one from being due.
+  @retry_after 3_600
 
   @type counts :: %{optional(atom()) => non_neg_integer()}
   @type check :: (Config.t() -> {:ok, counts()} | {:error, term()})
@@ -69,22 +77,45 @@ defmodule BrandoShopify.Sync.SlowPass do
     repo = Config.repo!(config)
 
     with {:ok, run} <- start(repo, config) do
-      results = Enum.map(checks(), fn {name, check} -> {name, check.(config)} end)
+      results = Enum.map(checks(), fn {name, check} -> {name, run_check(check, config)} end)
       changed = for {name, {:ok, counts}} <- results, into: %{}, do: {name, counts}
       finish(repo, run, changed, Enum.find(results, &match?({_name, {:error, _}}, &1)))
     end
   end
 
-  @doc "Whether the store's scheduled slow pass is due."
-  @spec due?(Config.t(), DateTime.t()) :: boolean()
-  def due?(%Config{} = config, now \\ DateTime.utc_now()) do
-    due?(last_started_at(config), config.slow_pass_interval, now)
+  # Otherwise the run stays `:running` in the list for good, and the job's
+  # retry makes the same pass again.
+  defp run_check(check, config) do
+    check.(config)
+  rescue
+    exception -> {:error, exception}
   end
 
   @doc """
-  The rule behind `due?/2`: a pass is due when none has completed, or when the
-  last that did began at least `interval` seconds before `now`. With `:never`
-  none is ever due.
+  Whether the store's scheduled slow pass is due: none has completed within the
+  store's interval, and none has failed within the last hour.
+  """
+  @spec due?(Config.t(), DateTime.t()) :: boolean()
+  def due?(%Config{} = config, now \\ DateTime.utc_now()) do
+    due?(last_started_at(config), config.slow_pass_interval, now) and
+      not failed_recently?(config, now)
+  end
+
+  defp failed_recently?(%Config{slow_pass_interval: interval} = config, now) do
+    since = DateTime.add(now, -min(interval, @retry_after))
+
+    from(run in Run,
+      where:
+        run.store == ^to_string(config.name) and run.kind == :reconcile and
+          run.phase == :slow_pass and run.status == :failed and run.started_at > ^since
+    )
+    |> Config.repo!(config).exists?()
+  end
+
+  @doc """
+  The first half of `due?/2`: a pass is due when none has completed, or when
+  the last that did began at least `interval` seconds before `now`. With
+  `:never` none is ever due.
   """
   @spec due?(DateTime.t() | nil, pos_integer() | :never, DateTime.t()) :: boolean()
   def due?(_last_started_at, :never, _now), do: false

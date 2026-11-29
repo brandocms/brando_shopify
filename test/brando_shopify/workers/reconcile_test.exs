@@ -6,6 +6,7 @@ defmodule BrandoShopify.Workers.ReconcileTest do
   alias BrandoShopify.Error
   alias BrandoShopify.Sync
   alias BrandoShopify.Sync.Run
+  alias BrandoShopify.Sync.SlowPass
   alias BrandoShopify.Workers.Reconcile
 
   # What a slow pass asks Shopify: the two ID listings, then which of the
@@ -33,7 +34,8 @@ defmodule BrandoShopify.Workers.ReconcileTest do
         [
           shop_domain: "demo.myshopify.com",
           admin_access_token: "admin-token",
-          storefront_token_type: :none,
+          storefront_token_type: :private,
+          storefront_access_token: "storefront-token",
           repo: TestRepo,
           http: ShopifyStub
         ],
@@ -128,7 +130,7 @@ defmodule BrandoShopify.Workers.ReconcileTest do
     assert live_ids(Product) == [product_gid(1)]
   end
 
-  test "a slow pass that fails fails the job, and is due again", %{config: config} do
+  test "a slow pass that fails fails the job, and the next waits an hour", %{config: config} do
     catalog!(config)
 
     serve(fn
@@ -138,7 +140,42 @@ defmodule BrandoShopify.Workers.ReconcileTest do
 
     assert {:error, %Error{kind: :http, status: 503}} = perform()
     assert live_ids(Product) == [product_gid(1), product_gid(2)]
-    assert Sync.slow_pass_due?(config: config)
+    ShopifyStub.operations()
+
+    # Oban's retry of the job, and the ticks of the next hour, fetch changes
+    # and do not list the catalog again.
+    refute Sync.slow_pass_due?(config: config)
+    assert perform() == {:ok, 0}
+    assert ShopifyStub.operations() == ["BrandoShopifyProductsUpdated"]
+
+    assert SlowPass.due?(config, DateTime.add(DateTime.utc_now(), 3_601))
+  end
+
+  test "a slow pass that is refused cancels the job rather than retrying it",
+       %{config: config} do
+    catalog!(config)
+    ShopifyStub.serve_listings([], [], fn operation, _variables -> changed(operation) end)
+
+    assert {:cancel, %Error{kind: :refused}} = perform()
+    assert live_ids(Product) == [product_gid(1), product_gid(2)]
+  end
+
+  test "a store with no Storefront credential is not asked about publication",
+       %{config: config} do
+    put_store(storefront_token_type: :none, storefront_access_token: nil)
+    catalog!(config)
+    serve()
+
+    assert perform() == {:ok, 0}
+
+    assert ShopifyStub.operations() ==
+             [
+               "BrandoShopifyProductsUpdated",
+               "BrandoShopifyProductIds",
+               "BrandoShopifyCollectionIds"
+             ]
+
+    assert %Product{on_storefront: nil} = TestRepo.get_by!(Product, shopify_id: product_gid(1))
   end
 
   test "a change fetch that fails does not keep the slow pass from running",

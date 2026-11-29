@@ -76,9 +76,20 @@ defmodule BrandoShopify.TestDatabase do
     end
   end
 
+  defmodule ObanJobs do
+    @moduledoc false
+    use Ecto.Migration
+
+    def up, do: Oban.Migration.up()
+    def down, do: Oban.Migration.down(version: 1)
+  end
+
   # Already-run versions are skipped, so a changed install migration needs the
   # database dropped before it is seen here.
   defp migrate do
+    # The host's own table, for the tests that queue a job.
+    Ecto.Migrator.up(TestRepo, 1_000, ObanJobs, log: false)
+
     @migrations
     |> Enum.with_index(1)
     |> Enum.each(fn {file, version} ->

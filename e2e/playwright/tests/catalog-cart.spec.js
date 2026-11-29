@@ -259,10 +259,12 @@ test.describe('Brando Shopify integration', () => {
     const accepted = await deliverProductWebhook(page, { id: 'webhook-unpublished-1' })
     expect(accepted.status(), await accepted.text()).toBe(200)
 
-    // No context returned it, so the sync asked once without one.
+    // No context returned it, so the sync asked once without one. A first
+    // "not published" queues one more look at the product, which this app's
+    // inline Oban runs at once: two syncs, and the second queues no third.
     const state = await mockState(page)
-    expect(state.requests.StorefrontProductContextById).toBe(1)
-    expect(state.requests.StorefrontProductPublication).toBe(1)
+    expect(state.requests.StorefrontProductContextById).toBe(2)
+    expect(state.requests.StorefrontProductPublication).toBe(2)
 
     expect(await catalog(page)).toEqual([])
     expect(await catalogReads(page)).toEqual({ by_id: false, by_handle: false, in_context: false })

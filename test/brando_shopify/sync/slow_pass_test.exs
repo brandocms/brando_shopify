@@ -101,7 +101,25 @@ defmodule BrandoShopify.Sync.SlowPassTest do
       assert %Product{on_storefront: nil} = TestRepo.get_by!(Product, shopify_id: product_gid(1))
       assert [%Run{phase: :slow_pass, status: :failed, object_count: 1} = run] = runs()
       assert %{"check" => "publication", "kind" => "http"} = stored(run).error
-      assert Sync.slow_pass_due?(config: config)
+    end
+
+    test "a check that raises fails the pass instead of leaving it running",
+         %{config: config} do
+      sync_product!(config, 1)
+      age_catalog!()
+
+      ShopifyStub.serve_listings([product_gid(1)], [], fn
+        "BrandoShopifyProductIds", _variables -> raise "the listing blew up"
+        _operation, _variables -> nil
+      end)
+
+      assert {:error, %RuntimeError{message: "the listing blew up"}} =
+               Sync.slow_pass(config: config)
+
+      assert [%Run{phase: :slow_pass, status: :failed} = run] = runs()
+      assert %{"check" => "deleted", "message" => message} = stored(run).error
+      assert message =~ "the listing blew up"
+      assert live_ids(Product) == [product_gid(1)]
     end
 
     defp stored(run), do: TestRepo.get!(Run, run.id)
@@ -121,12 +139,24 @@ defmodule BrandoShopify.Sync.SlowPassTest do
       assert SlowPass.due?(config(slow_pass_interval: 3_600))
     end
 
-    test "a pass that failed, or is still running, leaves the next one due",
+    test "a pass that failed over an hour ago, or is still running, leaves the next one due",
          %{config: config} do
-      insert_run!(%{phase: :slow_pass, status: :failed, started_at: hours_ago(1)})
-      insert_run!(%{phase: :slow_pass, status: :running, started_at: hours_ago(1)})
+      insert_run!(%{phase: :slow_pass, status: :failed, started_at: hours_ago(2)})
+      insert_run!(%{phase: :slow_pass, status: :running, started_at: hours_ago(0)})
 
       assert SlowPass.due?(config)
+    end
+
+    test "a pass that failed within the hour holds the next one back", %{config: config} do
+      insert_run!(%{phase: :slow_pass, status: :failed, started_at: hours_ago(0)})
+
+      refute SlowPass.due?(config)
+      assert SlowPass.due?(config, DateTime.add(DateTime.utc_now(), 3_601))
+
+      # A store that checks more often than hourly waits its own interval.
+      often = config(slow_pass_interval: 600)
+      refute SlowPass.due?(often)
+      assert SlowPass.due?(often, DateTime.add(DateTime.utc_now(), 601))
     end
 
     test "other runs do not count: a change fetch, another store's pass", %{config: config} do

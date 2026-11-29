@@ -89,7 +89,8 @@ defmodule BrandoShopify.SyncPublicationTest do
         :default,
         [
           shop_domain: "demo.myshopify.com",
-          storefront_token_type: :none,
+          storefront_token_type: :private,
+          storefront_access_token: "storefront-token",
           repo: FakeRepo,
           http: StorefrontHTTP
         ] ++ extra
@@ -134,6 +135,16 @@ defmodule BrandoShopify.SyncPublicationTest do
 
     assert flags() == %{gid(1) => true, gid(2) => false, gid(3) => true}
     assert Enum.all?(Process.get(:products), &match?(%DateTime{}, &1.storefront_checked_at))
+  end
+
+  test "asks nothing for a store with no Storefront credential, and writes nothing" do
+    seed([{1, nil}, {2, true}, {3, false}])
+
+    assert Sync.refresh_storefront_publication(config: config(storefront_token_type: :none)) ==
+             {:ok, %{checked: 0, published: 0, unpublished: 0, changed: 0}}
+
+    assert requests() == []
+    assert flags() == %{gid(1) => nil, gid(2) => true, gid(3) => false}
   end
 
   test "asks in batches, and never for more than Shopify's 250 IDs at once" do
