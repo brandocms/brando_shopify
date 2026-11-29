@@ -57,3 +57,6 @@ msgstr ""
 
 msgid "Shipping is calculated at checkout."
 msgstr ""
+
+msgid "This product is not available."
+msgstr ""

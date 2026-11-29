@@ -341,6 +341,8 @@ export class BrandoShopifyCart extends HTMLElement {
     if (!response.ok) {
       const error = new Error(payload.error?.message || `Cart request failed (${response.status})`);
       error.status = response.status;
+      // Set only for errors the server has put into words for a buyer.
+      error.code = payload.error?.code || null;
       error.payload = payload;
       throw error;
     }
@@ -382,7 +384,34 @@ export class BrandoShopifyCart extends HTMLElement {
       // the server too, through the Section Rendering API.
       this.innerHTML = this.html;
       if (this.pending) this.renderPending();
+      if (this.error?.code) this.renderError();
     }
+  }
+
+  /**
+   * Shows an error the server has put into words for a buyer.
+   *
+   * Only those: an error with a `code`. Anything else carries a message written
+   * for a developer ("Shopify returned HTTP 502") and stays in `cart:error` and
+   * `state().error`, where the host decides what to say.
+   *
+   * The drawer is still the last successful render — a failed mutation has no
+   * cart to render — so the message is added to it rather than replacing it,
+   * with the markup the cart component gives its own `error`.
+   */
+  renderError() {
+    const alert = document.createElement("p");
+    alert.className = "brando-cart__error";
+    alert.setAttribute("part", "error");
+    alert.setAttribute("role", "alert");
+    // Translated on the server, where Gettext is: there is no label for it here.
+    alert.textContent = this.error.message;
+
+    const panel = this.querySelector(".brando-cart__panel");
+    const header = panel?.querySelector(".brando-cart__header");
+
+    if (header) header.after(alert);
+    else (panel || this).prepend(alert);
   }
 
   // One listener on the element, not one per button: the markup is replaced on

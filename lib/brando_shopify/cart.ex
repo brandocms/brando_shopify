@@ -5,13 +5,38 @@ defmodule BrandoShopify.Cart do
   The complete cart ID includes a secret query parameter. Treat it like a
   password and keep it in an encrypted server session; never render it into
   HTML, JavaScript, logs, analytics, or shareable URLs.
+
+  ## A variant Shopify will not sell
+
+  `create/2` and `add_lines/3` can be handed a variant the Storefront API does
+  not know: one whose product is not published to the storefront's sales
+  channel, or one deleted since the page was rendered. Shopify answers with an
+  `INVALID` user error whose message names the variant's GID. That is returned
+  as a `:user` error a buyer can be shown as it is:
+
+      {:error,
+       %BrandoShopify.Error{
+         kind: :user,
+         message: "This product is not available.",
+         details: %{
+           code: :merchandise_unavailable,
+           merchandise_ids: ["gid://shopify/ProductVariant/1"]
+         },
+         errors: [%{"code" => "INVALID", ...}]
+       }}
+
+  The message is `BrandoShopify.Cart.Labels.add_unavailable/0`, in the current
+  Gettext locale. Shopify's own errors stay in `errors`.
   """
 
+  alias BrandoShopify.Cart.Labels
   alias BrandoShopify.Cart.Result
   alias BrandoShopify.Error
   alias BrandoShopify.GraphQL
 
   @max_input_items 250
+  @variant_gid ~r{gid://shopify/ProductVariant/\d+}
+  @other_line_inputs ~w(quantity sellingPlanId attributes)
 
   @cart_fragment """
   fragment BrandoCart on Cart {
@@ -379,12 +404,7 @@ defmodule BrandoShopify.Cart do
         {:error, error}
 
       errors when is_list(errors) ->
-        {:error,
-         %Error{
-           kind: :user,
-           message: user_error_message(errors),
-           errors: errors
-         }}
+        {:error, user_errors(errors, payload_key, variables)}
 
       _ ->
         {:error,
@@ -490,6 +510,63 @@ defmodule BrandoShopify.Cart do
   defp code(value) when is_binary(value), do: String.upcase(value)
 
   defp user_error(message), do: %Error{kind: :user, message: message}
+
+  defp user_errors(errors, payload_key, variables) do
+    case unavailable_merchandise(errors, payload_key, variables) do
+      nil ->
+        %Error{kind: :user, message: user_error_message(errors), errors: errors}
+
+      merchandise_ids ->
+        %Error{
+          kind: :user,
+          message: Labels.add_unavailable(),
+          errors: errors,
+          details: %{code: :merchandise_unavailable, merchandise_ids: merchandise_ids}
+        }
+    end
+  end
+
+  # Only the two mutations that take merchandise. Elsewhere `INVALID` is about
+  # something the buyer typed, and Shopify's message is the one to show.
+  defp unavailable_merchandise(errors, payload_key, variables)
+       when payload_key in ["cartCreate", "cartLinesAdd"] do
+    lines = variables["lines"] || get_in(variables, ["input", "lines"]) || []
+
+    case Enum.filter(errors, &unavailable_merchandise?/1) do
+      [] -> nil
+      unavailable -> unavailable |> Enum.flat_map(&refused_merchandise(&1, lines)) |> Enum.uniq()
+    end
+  end
+
+  defp unavailable_merchandise(_errors, _payload_key, _variables), do: nil
+
+  # `INVALID` is also what a bad quantity or selling plan gets, so the code
+  # alone is not enough. A field path naming the merchandise settles it, and one
+  # naming another input settles it the other way. A path that names neither,
+  # or no path at all, leaves the message: Shopify's names the variant's GID.
+  defp unavailable_merchandise?(%{"code" => "INVALID"} = error) do
+    field = List.wrap(error["field"])
+
+    cond do
+      "merchandiseId" in field -> true
+      Enum.any?(field, &(&1 in @other_line_inputs)) -> false
+      true -> is_binary(error["message"]) and error["message"] =~ @variant_gid
+    end
+  end
+
+  defp unavailable_merchandise?(_error), do: false
+
+  # `field` is ["lines", "0", "merchandiseId"], under "input" for cartCreate.
+  defp refused_merchandise(error, lines) do
+    with [_ | _] = field <- error["field"],
+         [index | _] <- field |> Enum.drop_while(&(&1 != "lines")) |> Enum.drop(1),
+         {index, ""} <- Integer.parse(to_string(index)),
+         %{"merchandiseId" => id} when is_binary(id) <- Enum.at(lines, index) do
+      [id]
+    else
+      _ -> Regex.scan(@variant_gid, error["message"] || "") |> List.flatten()
+    end
+  end
 
   defp user_error_message([%{"message" => message} | _]), do: message
   defp user_error_message(_), do: "Shopify rejected the cart operation"

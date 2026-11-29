@@ -53,3 +53,6 @@ msgstr "Ikke tilgjengelig lenger"
 
 msgid "Shipping is calculated at checkout."
 msgstr "Frakt beregnes i kassen."
+
+msgid "This product is not available."
+msgstr "Denne varen er ikke tilgjengelig."

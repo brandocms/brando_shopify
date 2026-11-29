@@ -37,6 +37,20 @@ defmodule BrandoShopify.Plug.Cart do
   `secret_key_base` before it enters the Phoenix session. This protects it even
   when the host uses a signed-but-readable cookie session. It is stripped from
   every JSON response.
+
+  ## Errors
+
+  A failed request answers with `error`:
+
+      {"error": {"kind": "user", "code": "merchandise_unavailable",
+                 "message": "This product is not available.", "errors": [...]}}
+
+  `code` is `null` except for errors this package has put into words for a
+  buyer. `merchandise_unavailable` is what adding a variant Shopify will not
+  sell returns; see `BrandoShopify.Cart`. Its message is the `addUnavailable`
+  label given in `:labels`, or else `BrandoShopify.Cart.Labels.add_unavailable/0`
+  in the request's Gettext locale. It also queues a sync of the product, so
+  the catalogue stops offering it.
   """
 
   @behaviour Plug
@@ -48,6 +62,7 @@ defmodule BrandoShopify.Plug.Cart do
   alias BrandoShopify.Cart
   alias BrandoShopify.Cart.Result
   alias BrandoShopify.Error
+  alias BrandoShopify.Sync
 
   @impl Plug
   def init(opts) do
@@ -125,8 +140,31 @@ defmodule BrandoShopify.Plug.Cart do
         id -> Cart.add_lines(id, lines, cart_options(conn, opts))
       end
 
+    recheck_refused(result, opts)
     mutation_json(conn, result, opts)
   end
+
+  # Shopify refused a variant the page offered, so the local catalogue is behind
+  # it. Queueing the product's sync is a courtesy to the next buyer and must not
+  # cost this one their answer, whatever state the queue or the database is in.
+  defp recheck_refused(
+         {:error,
+          %Error{details: %{code: :merchandise_unavailable, merchandise_ids: merchandise_ids}}},
+         opts
+       ) do
+    Sync.recheck_variants(merchandise_ids, store: opts.store)
+    :ok
+  rescue
+    exception ->
+      Logger.warning(
+        "BrandoShopify: could not queue a recheck of a refused variant — " <>
+          Exception.message(exception)
+      )
+
+      :ok
+  end
+
+  defp recheck_refused(_result, _opts), do: :ok
 
   defp update_lines(conn, opts) do
     with_cart(conn, opts, fn id ->
@@ -273,12 +311,31 @@ defmodule BrandoShopify.Plug.Cart do
     respond(conn, status, %{
       error: %{
         kind: error.kind,
-        message: error.message,
+        code: error_code(error),
+        message: buyer_message(conn, error),
         errors: error.errors,
         requestId: error.request_id
       }
     })
   end
+
+  defp error_code(%Error{details: %{code: code}}) when is_atom(code), do: code
+  defp error_code(_error), do: nil
+
+  # The host's own wording wins, as it does for every other string in the drawer.
+  defp buyer_message(conn, %Error{details: %{code: :merchandise_unavailable}} = error) do
+    labels = Map.get(conn.private[:brando_shopify_cart_opts] || %{}, :labels) || %{}
+
+    # Hosts pass Gettext's string-keyed map or their own atom-keyed one.
+    own =
+      labels
+      |> Map.new(fn {key, value} -> {to_string(key), value} end)
+      |> Map.get("addUnavailable")
+
+    own || error.message
+  end
+
+  defp buyer_message(_conn, error), do: error.message
 
   defp cart_options(conn, opts) do
     [store: opts.store, buyer_ip: buyer_ip(conn)]
