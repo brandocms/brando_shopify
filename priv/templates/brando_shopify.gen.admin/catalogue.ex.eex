@@ -23,7 +23,12 @@ defmodule <%= @admin_module %>.Shopify.Catalogue do
   @doc "The store these screens show, as configured under `config :brando_shopify, stores:`."
   def store, do: @store
 
-  @doc "Every product that has not been deleted in Shopify, drafts and archived ones included."
+  @doc """
+  Every product that has not been deleted in Shopify: drafts, archived ones and
+  the ones not published to the shop's sales channel included. The shop hides
+  those last ones (`BrandoShopify.Catalog.hide_unpublished/1`); this screen is
+  where an editor sees why, so it must not.
+  """
   def list_products do
     from(p in Product,
       where: p.store == ^@store and is_nil(p.deleted_at),
@@ -175,8 +180,10 @@ defmodule <%= @admin_module %>.Shopify.Catalogue do
 
   @doc """
   Where the product is on the public site, or nil. Point it at your storefront's
-  route; the package cannot know it.
+  route; the package cannot know it. A product the shop hides has no page.
   """
+  def public_path(%Product{on_storefront: false}), do: nil
+
   def public_path(%Product{} = <%= if @shop_path, do: "product", else: "_product" %>) do
 <%= if @shop_path do %>    "<%= @shop_path %>/product/#{product.handle}"
 <% else %>    nil

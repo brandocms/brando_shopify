@@ -17,12 +17,16 @@ defmodule Mix.Tasks.BrandoShopify.Gen.Admin do
   an edit made in the admin would be overwritten by the next webhook; each row
   links to the Shopify admin instead.
 
+  The product list includes the products the shop hides because they are not
+  published to its sales channel, and says so on each: it is where an editor
+  finds out why an active product is missing from the shop.
+
   ## What it writes
 
     * `<Admin>.Shopify.Catalogue` — the queries, the two sync actions, and the
       links to the Shopify admin and to your storefront.
     * `<Admin>.Shopify.Components` — the tabs between the screens, thumbnails,
-      status badges, times.
+      status and sales-channel badges, times.
     * `<Admin>.Shopify.ProductListLive`, `CollectionListLive` and `SyncLive`,
       for the catalogue.
     * `<Admin>.Shopify.SettingsLive`, for the store's settings: whether the

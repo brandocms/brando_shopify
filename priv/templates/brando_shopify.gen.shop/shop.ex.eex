@@ -8,6 +8,11 @@ defmodule <%= @context_module %> do
 
   The Storefront API is only needed for two things the sync does not cover:
   context-specific prices and translations, and the cart.
+
+  Every product query goes through `BrandoShopify.Catalog.hide_unpublished/1`.
+  A product can be active in Shopify without being published to the sales
+  channel the cart sells through, and then a buyer could open its page but not
+  buy it. The sync records that, and this keeps such a product out of the shop.
   """
 
   import Ecto.Query
@@ -61,6 +66,7 @@ defmodule <%= @context_module %> do
       where: is_nil(m.product_id) or m.partner == 0 or m.total > m.partner,
       order_by: [asc: p.title]
     )
+    |> BrandoShopify.Catalog.hide_unpublished()
     |> Repo.all()
   end
 
@@ -79,6 +85,7 @@ defmodule <%= @context_module %> do
       where: is_nil(p.deleted_at) and is_nil(c.deleted_at) and p.status == :active,
       order_by: [asc: p.title]
     )
+    |> BrandoShopify.Catalog.hide_unpublished()
     |> Repo.all()
   end
 
@@ -93,7 +100,7 @@ defmodule <%= @context_module %> do
         preload: [variants: ^from(v in BrandoShopify.Catalog.Variant, order_by: v.position)]
       )
 
-    case Repo.one(query) do
+    case query |> BrandoShopify.Catalog.hide_unpublished() |> Repo.one() do
       nil -> {:error, {:product, :not_found}}
       product -> {:ok, product}
     end

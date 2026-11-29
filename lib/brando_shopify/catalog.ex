@@ -4,6 +4,16 @@ defmodule BrandoShopify.Catalog do
 
   All queries hide tombstoned records by default. Pass `include_deleted: true`
   for administrative repair work.
+
+  Product queries also hide products known to be missing from the storefront's
+  sales channel, because a buyer can see them but cannot add them to a cart.
+  Pass `include_unpublished: true` wherever that is the point, such as an admin
+  listing that explains why a product is not in the shop. A product whose
+  publication has not been checked yet is not hidden; see
+  `BrandoShopify.Catalog.Product` for the three states.
+
+  A query written by hand against `Product` gets the same rule from
+  `hide_unpublished/1`.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -13,7 +23,12 @@ defmodule BrandoShopify.Catalog do
   alias BrandoShopify.Catalog.Variant
   alias BrandoShopify.Config
 
-  @doc "Lists locally synced products with optional search and preloads."
+  @doc """
+  Lists locally synced products with optional search and preloads.
+
+  Options: `:store`, `:search`, `:limit` (1 to 250, default 50), `:preload`,
+  `:include_deleted` and `:include_unpublished`.
+  """
   def list_products(opts \\ []) do
     config = Config.fetch!(opts[:store] || :default)
     repo = Config.repo!(config)
@@ -22,6 +37,7 @@ defmodule BrandoShopify.Catalog do
     Product
     |> where_store(config)
     |> maybe_hide_deleted(opts)
+    |> maybe_hide_unpublished(opts)
     |> maybe_search(opts[:search])
     |> from(order_by: [asc: :title], limit: ^limit)
     |> repo.all()
@@ -36,6 +52,7 @@ defmodule BrandoShopify.Catalog do
     Product
     |> where_store(config)
     |> maybe_hide_deleted(opts)
+    |> maybe_hide_unpublished(opts)
     |> from(where: [shopify_id: ^shopify_id])
     |> repo.one()
     |> maybe_preload_one(repo, opts[:preload])
@@ -49,6 +66,7 @@ defmodule BrandoShopify.Catalog do
     Product
     |> where_store(config)
     |> maybe_hide_deleted(opts)
+    |> maybe_hide_unpublished(opts)
     |> from(where: [handle: ^handle])
     |> repo.one()
     |> maybe_preload_one(repo, opts[:preload])
@@ -69,6 +87,11 @@ defmodule BrandoShopify.Catalog do
   contextual variants, and optional selling plans without making a Shopify API
   request. It does not fall back to base prices when the requested context is
   missing.
+
+  The context is hidden while its product is known to be missing from the
+  storefront's sales channel, unless `include_unpublished: true` is given. A
+  context row can outlive the product's publication: unpublishing fires no
+  webhook, so the row stays as it was until the next sync of that product.
   """
   def get_contextual_product_by_handle(handle, context_key, opts \\ [])
       when is_binary(handle) do
@@ -86,8 +109,33 @@ defmodule BrandoShopify.Catalog do
           (product.handle == ^handle or context.handle == ^handle)
     )
     |> maybe_hide_context_deleted(opts)
+    |> maybe_hide_context_unpublished(opts)
     |> repo.one()
     |> maybe_preload_one(repo, opts[:preload] || [:variants, :product])
+  end
+
+  @doc """
+  Narrows a product query to the products a buyer can be shown.
+
+  Drops the products known to be missing from the storefront's sales channel
+  and keeps the ones not checked yet, which is the rule the functions in this
+  module apply by default. The product must be the query's first binding:
+
+      from(p in BrandoShopify.Catalog.Product,
+        where: p.store == "default" and is_nil(p.deleted_at) and p.status == :active
+      )
+      |> BrandoShopify.Catalog.hide_unpublished()
+      |> Repo.all()
+
+  Written as a function to pipe through because the obvious `where` is wrong:
+  `p.on_storefront != false` is NULL for a product not checked yet, and SQL
+  drops the row.
+  """
+  @spec hide_unpublished(Ecto.Queryable.t()) :: Ecto.Query.t()
+  def hide_unpublished(queryable \\ Product) do
+    from(product in queryable,
+      where: is_nil(product.on_storefront) or product.on_storefront == true
+    )
   end
 
   @doc "Fetches location-level inventory for a local variant."
@@ -137,6 +185,20 @@ defmodule BrandoShopify.Catalog do
     if opts[:include_deleted],
       do: query,
       else: from(product in query, where: is_nil(product.deleted_at))
+  end
+
+  defp maybe_hide_unpublished(query, opts) do
+    if opts[:include_unpublished], do: query, else: hide_unpublished(query)
+  end
+
+  defp maybe_hide_context_unpublished(query, opts) do
+    if opts[:include_unpublished] do
+      query
+    else
+      from([product: product] in query,
+        where: is_nil(product.on_storefront) or product.on_storefront == true
+      )
+    end
   end
 
   defp maybe_hide_context_deleted(query, opts) do

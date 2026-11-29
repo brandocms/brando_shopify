@@ -116,6 +116,18 @@ defmodule Mix.Tasks.BrandoShopify.Gen.ShopTest do
       assert detail =~ "<%!--"
     end
 
+    test "every product query hides what the storefront's sales channel does not publish" do
+      generate([])
+
+      context = read("lib/demo_shop/shop.ex")
+      assert {:ok, _} = Code.string_to_quoted(context)
+
+      # The listing, a collection's products and the product page. A product
+      # that cannot be added to a cart has no business on any of them.
+      assert length(String.split(context, "BrandoShopify.Catalog.hide_unpublished()")) - 1 == 3
+      refute context =~ "on_storefront"
+    end
+
     test "skips existing files instead of overwriting them" do
       generate([])
       File.write!(Path.join(@tmp, "lib/demo_shop/shop.ex"), "# mine")

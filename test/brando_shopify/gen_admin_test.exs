@@ -88,6 +88,23 @@ defmodule Mix.Tasks.BrandoShopify.Gen.AdminTest do
     assert read("lib/admin_demo_admin/shopify/components.ex") =~ "<%!-- Styled inline"
   end
 
+  test "the product list shows every product, with whether the shop can sell it" do
+    generate(["--shop-path", "/butikk"])
+
+    catalogue = read("lib/admin_demo_admin/shopify/catalogue.ex")
+    # The shop hides a product missing from its sales channel. This screen is
+    # where an editor finds out why, so its query must not.
+    refute catalogue =~ "hide_unpublished()"
+    assert catalogue =~ "def public_path(%Product{on_storefront: false}), do: nil"
+
+    assert read("lib/admin_demo_admin/live/shopify/product_list_live.ex") =~
+             "<.publication product={product} />"
+
+    components = read("lib/admin_demo_admin/shopify/components.ex")
+    assert components =~ "def publication(assigns) do"
+    assert components =~ ~s[gettext("Not published")]
+  end
+
   test "--shop-path gives products a link to their page" do
     generate(["--shop-path", "/butikk/"])
 
