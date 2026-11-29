@@ -18,6 +18,8 @@ The package targets Shopify's stable `2026-07` GraphQL APIs and includes:
 - scheduled reconciliation to repair missed or out-of-order webhooks, with a
   daily check that removes what was deleted in Shopify without the delete
   webhook arriving;
+- a per-product record of whether the storefront's sales channel publishes it,
+  so a product that cannot be bought is not listed;
 - background Storefront GraphQL projection sync for configured contexts and
   optional selling plans;
 - a server-side Cart API that keeps Shopify's secret cart ID out of browser code;
@@ -172,6 +174,10 @@ A full import completes through Shopify's `bulk_operations/finish` webhook, so
 on a machine Shopify cannot reach, use "Fetch changes" instead. It re-fetches
 what changed and then compares the catalogue with Shopify's, so products and
 collections deleted there are removed here too. Neither step needs a webhook.
+
+The product list has a sales channel column. A product can be active in Shopify
+and still not be published to the channel the shop sells through; the shop
+hides it, and this column is where an editor sees why.
 
 It also generates a settings screen. The store's launch state and its partner
 collections are saved in `shopify_settings` (`BrandoShopify.Settings`), so
@@ -366,6 +372,36 @@ the query returns `nil`; it never substitutes a base or different-market price.
 Sync verifies Shopify's returned context extension before writing the row.
 Use `BrandoShopify.Catalog.fresh?/2` when a page needs an explicit maximum-age
 policy.
+
+### Products the shop cannot sell
+
+A product can be `ACTIVE` in Shopify without being published to the sales
+channel the storefront token belongs to, usually Headless. It would render like
+any other and then fail when added to a cart. The sync asks the Storefront API
+which products it returns and records the answer as `product.on_storefront`;
+the `Catalog` reads above return `nil` for one known to be missing, and
+`list_products/1` leaves it out. A product not checked yet is not hidden.
+
+```elixir
+# An admin screen, where the point is to see why a product is hidden:
+BrandoShopify.Catalog.list_products(include_unpublished: true)
+
+# A query of your own against the product table:
+from(p in BrandoShopify.Catalog.Product, where: p.status == :active)
+|> BrandoShopify.Catalog.hide_unpublished()
+```
+
+The flag is written when a product syncs and when a full import completes.
+Publishing or unpublishing does not reliably fire a product webhook, so run
+the store-wide check periodically as well:
+
+```elixir
+BrandoShopify.Sync.refresh_storefront_publication(store: :default)
+# {:ok, %{checked: 120, published: 117, unpublished: 3, changed: 1}}
+```
+
+A Storefront error never hides anything: only a product the API answered `null`
+for is recorded as not published.
 
 With those preloads, a contextual variant exposes its base inventory item and
 active location levels as `variant.inventory_item.levels`; the contextual

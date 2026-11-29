@@ -15,6 +15,7 @@ edges**:
 | Variant identity, SKU, barcode, base price | Local synchronized catalog | No |
 | Product media, product metafields, collections | Local synchronized catalog | No |
 | Inventory items and per-location levels | Local synchronized catalog | No |
+| Whether a product is published to the storefront's sales channel | Local synchronized catalog | No |
 | Configured country/language price, translation, availability | Local contextual projection | No |
 | Optional selling plans for a configured context | Local contextual projection | No |
 | Cart lines, discounts, calculated totals | Storefront Cart API | Yes |
@@ -49,6 +50,37 @@ language than requested.
 Records are tombstoned on delete. That preserves a product's database identity
 and prevents an existing CMS relation from suddenly pointing at an unrelated
 record. Public catalog queries hide tombstones by default.
+
+### Storefront publication
+
+The Admin API reports a product as `ACTIVE` whether or not it is published to
+the sales channel the storefront token belongs to, usually Headless. A product
+missing from that channel renders from the local catalog like any other and
+then cannot be added to a cart. Reading publication from the Admin API needs
+the `read_publications` scope, and a new scope makes every installed store
+approve the app again, so the projection asks the Storefront API instead: it
+returns only what its channel publishes.
+
+`shopify_products.on_storefront` holds the answer, with three states:
+
+| Value | Meaning | Catalog reads |
+|---|---|---|
+| `NULL` | Not checked yet | Shown |
+| `true` | The Storefront API returned the product | Shown |
+| `false` | The Storefront API answered `null` for it | Hidden |
+
+`NULL` is shown on purpose. Applying the migration that adds the column hides
+nothing, and neither does a product synced a moment before its first check.
+`storefront_checked_at` records when the answer was last written.
+
+"Published" means the Storefront API returns the product in its default context
+or in any configured catalog context: a product can be left out of one market
+and sold in another. `Catalog.list_products/1`, `get_product/2`,
+`get_product_by_handle/2` and `get_contextual_product_by_handle/3` hide a
+product whose flag is `false` unless `include_unpublished: true` is given, and
+`Catalog.hide_unpublished/1` applies the same rule to a query written by hand.
+An admin listing should include them and show the flag, so a merchant can see
+why an active product is missing from the shop.
 
 Every projected record includes:
 
@@ -119,6 +151,27 @@ product. This deliberately re-fetches current Admin and contextual state instead
 of trusting a partial webhook body. Product reconciliation remains the repair
 path for missed signals, and the slow pass for missed deletions.
 
+Storefront publication is recorded in three places:
+
+- `Sync.sync_product/2`, for the one product. A configured context that returns
+  the product has answered the question already, so only a product no context
+  returned costs a request of its own: an ID-only `nodes(ids:)` lookup.
+- A full import, for the whole store, before the run is marked complete.
+- `Sync.refresh_storefront_publication/1`, for the whole store on demand, in
+  batches of at most 250 IDs. Publishing or unpublishing a product does not
+  reliably fire `products/update`, so this is the one to run periodically. When
+  it finds a hidden product published again and the store has catalog contexts,
+  it queues that product's sync, since nothing else would refresh its context
+  rows.
+
+Only a `null` the Storefront API answered for a product marks it as not
+published. A transport, HTTP or GraphQL error, a response carrying `errors` next
+to its data, and a response whose nodes do not line up with the IDs asked for
+are all errors, and an error writes nothing: the flag stays as it was. Both
+`sync_product/2` and a full import therefore depend on the Storefront API even
+in a store with no catalog contexts, and fail and retry while it is
+unreachable.
+
 `synced_at` is the local freshness watermark. `Catalog.fresh?/2` and
 `Catalog.stale?/2` make page-level freshness policies explicit. A local
 inventory or availability value is a display snapshot, never a reservation;
@@ -140,6 +193,18 @@ Private Storefront tokens stay on the server. The buyer IP is forwarded for
 buyer-originated private-token requests as Shopify requires. The optional web
 component contains no Shopify credentials and can be replaced by any frontend
 that follows the same JSON endpoint.
+
+## A variant Shopify will not sell
+
+The publication flag is refreshed in the background, so there is a window in
+which the catalog offers a product the channel has stopped publishing, and a
+page cache can stretch it. `cartCreate` and `cartLinesAdd` then return an
+`INVALID` user error whose message names the variant's GID. `BrandoShopify.Cart`
+recognizes it and returns a `:user` error with a translated "not available"
+message and `details.code == :merchandise_unavailable`; Shopify's own error is
+kept in `errors`. `Plug.Cart` sends that message and code to the browser, and
+queues a sync of the product through `Sync.recheck_variants/2`, which repairs
+an unpublished product and a deleted variant alike.
 
 ## Failure model
 

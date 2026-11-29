@@ -42,6 +42,29 @@ end
 ```
 
 Every field rendered afterward is local. There is no hidden Storefront request.
+
+These reads return `nil` for a product that is active in Shopify but not
+published to the sales channel the cart sells through, because a buyer could
+open its page and not buy it. The sync records that as `product.on_storefront`;
+a product not checked yet is not hidden. Pass `include_unpublished: true` where
+the product should be found anyway, such as an admin screen:
+
+```elixir
+BrandoShopify.Catalog.get_product_by_handle(handle, include_unpublished: true)
+```
+
+A query written by hand against `BrandoShopify.Catalog.Product`, as the
+generated shop context has, gets the same rule from
+`BrandoShopify.Catalog.hide_unpublished/1`:
+
+```elixir
+from(p in Product, where: p.store == ^store and is_nil(p.deleted_at) and p.status == :active)
+|> BrandoShopify.Catalog.hide_unpublished()
+|> Repo.all()
+```
+
+Pipe through it rather than writing the condition: `p.on_storefront != false`
+is NULL for a product not checked yet, and SQL drops the row.
 For a configured country/language view, query its local projection instead:
 
 ```elixir
@@ -51,7 +74,8 @@ BrandoShopify.Catalog.get_contextual_product_by_handle(handle, :norway,
 ```
 
 This is still Ecto-only. It returns `nil` when the exact context is unavailable
-instead of falling back to a potentially wrong price or publication state.
+instead of falling back to a potentially wrong price or publication state, and
+when the product is known to be missing from the storefront's sales channel.
 Direct `Storefront` helpers are reserved for deliberately live, buyer-specific
 work outside ordinary template rendering.
 
@@ -94,6 +118,10 @@ It searches title, handle, and vendor locally. Projects can layer tags,
 collection filters, pagination, or their normal Brando selection component on
 top without involving Shopify while an editor types.
 
+A picker lists what the shop can sell. Add `include_unpublished: true` if
+editors should also be able to pick a product that is not published to the
+storefront's sales channel yet.
+
 ## Caching
 
 The database projection is already a resilient cache with explicit freshness
@@ -131,6 +159,12 @@ document
 Shopify validates availability and calculates the actual contextual price when
 the line is added. A stale local inventory snapshot can therefore affect
 presentation but cannot bypass Shopify's commerce rules.
+
+The same goes for a product unpublished from the sales channel since the page
+was rendered. Shopify refuses the variant, the cart answers with a translated
+"not available" message and the code `merchandise_unavailable`, and the
+product's sync is queued so the catalog stops offering it. See
+[Cart](cart.md#a-product-that-cannot-be-bought).
 
 
 ## Storefront components

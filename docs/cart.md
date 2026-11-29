@@ -65,7 +65,7 @@ The element reflects closed state through the standard `hidden` property. Use
   cart,       // sanitized Storefront cart, or null
   count,      // cart.totalQuantity, or 0
   loading,    // true while the active request is running
-  error,      // Error with status and payload when a request fails, or null
+  error,      // Error with status, code and payload when a request fails, or null
   warnings,   // Storefront mutation warnings
   open        // whether the open attribute is present
 }
@@ -251,6 +251,10 @@ absent on purpose: `defaultVariant` is not UI copy but Shopify's own name for
 the single variant of an option-less product, matched so the cart can hide it.
 Translating it would stop the match working.
 
+`Labels.all/0` also carries `addUnavailable`, which `DEFAULT_LABELS` does not:
+it is the message for a variant Shopify will not sell, and the server sends it
+with the error rather than the element looking it up.
+
 ## Styling the default renderer
 
 The stylesheet defines these variables on `:root`:
@@ -383,10 +387,49 @@ element connects.
 ## Error and checkout behavior
 
 Non-success refresh and mutation responses reject with an `Error` whose
-`message`, numeric `status`, and parsed `payload` are available to the caller
-and in `cart:error`. The default renderer shows the message in an element with
-`role="alert"`. A checkout failure rejects the `checkout()` promise and does
-not emit `cart:checkout` or navigate away.
+`message`, numeric `status`, `code`, and parsed `payload` are available to the
+caller and in `cart:error`. A checkout failure rejects the `checkout()` promise
+and does not emit `cart:checkout` or navigate away.
+
+`code` is `null` unless the server has put the error into words for a buyer.
+Only those errors are shown in the drawer, in a `brando-cart__error` element
+with `role="alert"` added to the last cart that rendered. Any other error
+carries a message written for a developer, such as `Shopify returned HTTP 502`,
+and reaches only `cart:error` and `state().error`, where the host decides what
+to say.
+
+### A product that cannot be bought
+
+Shopify refuses to add a variant it does not publish to the storefront's sales
+channel, and one deleted since the page was rendered. Its own message is of no
+use to a buyer: `Varen med ID gid://shopify/ProductVariant/… finnes ikke.` The
+Cart Plug answers that case with:
+
+```json
+{
+  "error": {
+    "kind": "user",
+    "code": "merchandise_unavailable",
+    "message": "This product is not available.",
+    "errors": [{"code": "INVALID", "message": "Varen med ID gid://… finnes ikke."}]
+  }
+}
+```
+
+The message is the `addUnavailable` label from the plug's `:labels` when the
+host gives one, and otherwise `BrandoShopify.Cart.Labels.add_unavailable/0` in
+the request's Gettext locale. The drawer shows it; a page with its own
+add-to-cart button can branch on the code:
+
+```js
+cart.add(variantId, 1).catch((error) => {
+  if (error.code === "merchandise_unavailable") button.textContent = error.message;
+});
+```
+
+The same request queues a sync of the product, so the catalog stops offering
+it. See [Architecture](architecture.md#storefront-publication) for how the
+catalog normally knows before a buyer finds out.
 
 `checkout()` deliberately asks the server for a fresh URL only when invoked.
 After emitting `cart:checkout`, it navigates the current window to Shopify.

@@ -2,6 +2,71 @@
 
 ## 0.2.0-dev
 
+- Stop listing products that cannot be bought. A product that is `ACTIVE` in
+  Shopify but not published to the sales channel the storefront token belongs
+  to (usually Headless) was synced, listed and rendered, and then failed when
+  added to a cart. The sync now asks the Storefront API, which returns only
+  what its channel publishes, and records the answer in
+  `shopify_products.on_storefront`: `NULL` not checked yet, `true` published,
+  `false` not published. No Admin scope is added, so no store has to approve
+  the app again.
+  - `Catalog.list_products/1`, `get_product/2`, `get_product_by_handle/2` and
+    `get_contextual_product_by_handle/3` hide a product whose flag is `false`.
+    Pass `include_unpublished: true` to include them. A product not checked yet
+    is shown, so the upgrade hides nothing until a check has answered.
+  - `Catalog.hide_unpublished/1` applies the same rule to a query written by
+    hand. `mix brando_shopify.gen.shop` pipes its three product queries through
+    it, and `mix brando_shopify.gen.admin` lists every product with a sales
+    channel column, so an editor sees why one is missing from the shop.
+  - The flag is written by `Sync.sync_product/2`, by a full import before it
+    completes, and by the new `Sync.refresh_storefront_publication/1`, which
+    checks a whole store in batches of 250 and returns
+    `{:ok, %{checked:, published:, unpublished:, changed:}}`. Nothing schedules
+    it; publishing and unpublishing do not reliably fire `products/update`, so
+    it needs a periodic run. Only a `null` the Storefront API answered for a
+    product marks it as not published. An error, or a response carrying
+    `errors`, leaves the flag as it was.
+  - Adding a variant Shopify refuses (`INVALID` on `cartCreate` or
+    `cartLinesAdd`) now gives the buyer "This product is not available."
+    (`Cart.Labels.add_unavailable/0`, the `addUnavailable` label, translated to
+    `nb`) instead of Shopify's message naming a GID. The error has
+    `details.code == :merchandise_unavailable`, the Cart Plug's JSON has
+    `error.code`, and `<brando-shopify-cart>` shows the message in the drawer.
+    The refusal also queues a sync of the product (`Sync.recheck_variants/2`).
+
+  **Upgrading.** The release reads the new columns in every product query, so
+  the migration has to run in the same deploy:
+
+  1. Run `mix brando_shopify.install` again, then `mix ecto.migrate`. It adds
+     `on_storefront` and `storefront_checked_at` to `shopify_products` and
+     skips the migrations already installed.
+  2. In the shop context `mix brando_shopify.gen.shop` generated (by default
+     `lib/<app>/shop.ex`), pipe the queries in `list_products/1`,
+     `list_products_in_collection/2` and `get_product/2` through
+     `BrandoShopify.Catalog.hide_unpublished()` before `Repo.all()` or
+     `Repo.one()`. These queries do not go through `Catalog`, so its default
+     does not reach them and the shop keeps listing unpublished products until
+     this is done. Do the same for any other query of your own against
+     `BrandoShopify.Catalog.Product` that feeds a buyer-facing page. Do not
+     write the condition yourself as `on_storefront != false`: that is NULL for
+     a product not checked yet, and SQL drops the row.
+  3. Optional, in the admin `mix brando_shopify.gen.admin` generated: copy
+     `publication/1` and its helpers from the new `components.ex` template into
+     `<Admin>.Shopify.Components`, add the "Sales channel" column to
+     `ProductListLive`, and add the `public_path(%Product{on_storefront:
+     false})` clause to `Catalogue`. The generated admin queries the table
+     directly and keeps listing every product either way.
+  4. Run `BrandoShopify.Sync.refresh_storefront_publication(store: :default)`
+     once after deploying, and then periodically. Until a product has been
+     checked it is shown as before.
+  5. Pass `include_unpublished: true` wherever your own code calls the `Catalog`
+     reads above and should still find a product that is not on the channel:
+     an admin or editor screen, or a site that lists products without selling
+     them through this store's Storefront API.
+
+  `Sync.sync_product/2` and a full import now make a Storefront request even in
+  a store with no `catalog_contexts`, and fail and retry while the Storefront
+  API is unreachable.
 - Remove products and collections that were deleted in Shopify without the
   delete webhook arriving. Reconciliation asks for what changed, and a deleted
   product is in no such list, so a lost `products/delete` left it in the
